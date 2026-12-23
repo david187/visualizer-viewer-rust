@@ -14,6 +14,12 @@ pub struct Settings {
     /// parameter-change callback on standard UVC/DirectShow, which
     /// has no push notification for control changes.
     pub auto_refresh_controls: bool,
+    /// YouTube Live stream key (secret; never logged).
+    pub youtube_stream_key: String,
+    /// WHIP endpoint URL, e.g. http://192.168.1.10:8889/cam/whip
+    pub whip_url: String,
+    /// Optional WHIP Bearer token (secret; never logged).
+    pub whip_token: String,
 }
 
 impl Default for Settings {
@@ -21,6 +27,9 @@ impl Default for Settings {
         Self {
             snapshot_dir: default_snapshot_dir().to_string_lossy().into_owned(),
             auto_refresh_controls: true,
+            youtube_stream_key: String::new(),
+            whip_url: String::new(),
+            whip_token: String::new(),
         }
     }
 }
@@ -54,6 +63,15 @@ impl Settings {
             if let Some(v) = json_bool(&text, "auto_refresh_controls") {
                 settings.auto_refresh_controls = v;
             }
+            if let Some(v) = json_string(&text, "youtube_stream_key") {
+                settings.youtube_stream_key = v;
+            }
+            if let Some(v) = json_string(&text, "whip_url") {
+                settings.whip_url = v;
+            }
+            if let Some(v) = json_string(&text, "whip_token") {
+                settings.whip_token = v;
+            }
         }
         settings
     }
@@ -62,9 +80,12 @@ impl Settings {
         let dir = default_snapshot_dir();
         std::fs::create_dir_all(&dir)?;
         let text = format!(
-            "{{\n  \"snapshot_dir\": \"{}\",\n  \"auto_refresh_controls\": {}\n}}\n",
+            "{{\n  \"snapshot_dir\": \"{}\",\n  \"auto_refresh_controls\": {},\n  \"youtube_stream_key\": \"{}\",\n  \"whip_url\": \"{}\",\n  \"whip_token\": \"{}\"\n}}\n",
             escape_json(&self.snapshot_dir),
-            self.auto_refresh_controls
+            self.auto_refresh_controls,
+            escape_json(&self.youtube_stream_key),
+            escape_json(&self.whip_url),
+            escape_json(&self.whip_token)
         );
         std::fs::write(settings_path(), text)
     }
@@ -123,6 +144,13 @@ mod tests {
         );
         assert_eq!(json_bool(text, "auto_refresh_controls"), Some(false));
         assert_eq!(json_string(text, "missing"), None);
+        let text2 = "{\"youtube_stream_key\": \"abcd-1234\", \"whip_url\": \"http://192.168.1.10:8889/cam/whip\", \"whip_token\": \"tok\" }";
+        assert_eq!(json_string(text2, "youtube_stream_key").unwrap(), "abcd-1234");
+        assert_eq!(
+            json_string(text2, "whip_url").unwrap(),
+            "http://192.168.1.10:8889/cam/whip"
+        );
+        assert_eq!(json_string(text2, "whip_token").unwrap(), "tok");
     }
 
     #[test]

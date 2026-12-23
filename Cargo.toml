@@ -9,6 +9,10 @@ license = "PolyForm-Noncommercial-1.0.0"
 nokhwa = { version = "0.10.11", features = ["input-native"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 openh264 = "0.9"
+webrtc = "0.21.5"
+rtc = "0.21.5"
+bytes = "1"
+async-trait = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }

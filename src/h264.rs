@@ -31,6 +31,8 @@ pub struct Chunk {
     /// Presentation time (ms since encoder start) for client pacing.
     pub pts_ms: u64,
     pub ts: Arc<Vec<u8>>,
+    /// Raw Annex-B access unit, shared with RTMP/WHIP publishers.
+    pub annexb: Arc<Vec<u8>>,
 }
 
 pub type Ring = Arc<Mutex<VecDeque<Chunk>>>;
@@ -324,12 +326,13 @@ pub fn spawn_encoder(shared: SharedFrame, ring: Ring) {
                                 keyframe,
                                 pts_ms: pts90k / 90,
                                 ts: Arc::new(ts),
+                                annexb: Arc::new(annex_b),
                             });
                             let mut total: usize =
-                                q.iter().map(|c| c.ts.len()).sum();
+                                q.iter().map(|c| c.ts.len() + c.annexb.len()).sum();
                             while total > RING_MAX_BYTES && q.len() > 1 {
                                 if let Some(old) = q.pop_front() {
-                                    total -= old.ts.len();
+                                    total -= old.ts.len() + old.annexb.len();
                                 }
                             }
                         }

@@ -52,6 +52,16 @@ emoji），hover 有 tooltip。
   所有觀眾共用同一份 bytes——觀眾人數唔增加 encode 成本。手寫 std HTTP server
   （請求上限 8 KiB、連接上限 64、讀寫 timeout）。無認證，LAN 內知地址就睇到，
   唔好喺唔信任網絡開、唔好 port forward 出街。
+- **YouTube Live 直推（branch，未經真 YouTube 實測）**：Settings 入 stream
+  key 後 Start，或者 `--youtube` 用已存 key 自動開始。手寫 RTMP client
+  （無新 dependency），H.264＋靜音 AAC，純 outbound TCP 1935，NAT／學校
+  防火牆後面都得。Stream key 存 settings.json，唔入 log。
+- **WebRTC WHIP publish（branch，未經真 mediamtx 實測）**：Settings 入 WHIP
+  URL（例如 `http://192.168.1.10:8889/cam/whip`）同可選 Bearer token 後
+  Start，或者 `--whip <url>`。用途係 1:1 觀看同跨網絡／VLAN 推去轉發
+  server（mediamtx 嗰類），一條 outbound 連線、ICE/STUN 穿 NAT。WHIP
+  endpoint 而家只支援 http://（LAN/VLAN），https 未做。20–40 觀眾場景
+  維持 LAN TS/MJPEG 或者 server 分發。
 - **Settings**：左邊 icon rail 底部齒輪 → 彈窗設定 snapshot 資料夾
   與 control 自動刷新；設定存 `Documents/visualizer_viewer/settings.json`。
 - **macOS 硬件 control**：經 IOKit `IOUSBDeviceInterface300::DeviceRequest`

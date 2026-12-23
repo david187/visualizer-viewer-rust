@@ -172,12 +172,10 @@ fn handle_client(mut sock: TcpStream, cache: CachedJpeg, ring: crate::h264::Ring
 
 /// Start the stream server on 0.0.0.0:port. Returns Err with a
 /// user-facing message if the port cannot be bound.
-pub fn start(port: u16, shared: SharedFrame) -> Result<(), String> {
+pub fn start(port: u16, shared: SharedFrame, ring: crate::h264::Ring) -> Result<(), String> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("stream server bind 0.0.0.0:{port}: {e}"))?;
     let cache: CachedJpeg = Arc::new(Mutex::new(None));
-    let ring = crate::h264::new_ring();
-    crate::h264::spawn_encoder(Arc::clone(&shared), Arc::clone(&ring));
     // Single encoder thread: encode-once into the shared cache.
     {
         let shared = Arc::clone(&shared);
@@ -262,7 +260,7 @@ mod tests {
             .local_addr()
             .unwrap()
             .port();
-        start(port, shared).expect("start");
+        start(port, shared, crate::h264::new_ring()).expect("start");
         std::thread::sleep(Duration::from_millis(100));
 
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();

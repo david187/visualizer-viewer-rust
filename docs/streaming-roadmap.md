@@ -1,9 +1,16 @@
-# Streaming roadmap (plan only, not implemented)
+# Streaming roadmap
+
+Status (branch `stream-youtube-webrtc`): YouTube RTMP push and
+WebRTC WHIP publish implemented, reusing the encode-once H.264
+ring. NOT yet tested against real YouTube or a real mediamtx
+server — unit tests cover AMF0/URL/AVC header/NAL split and the
+WHIP HTTP exchange against a local mock. Google Meet virtual
+camera remains plan only.
 
 Current: LAN HTTP MJPEG + H.264/MPEG-TS, encode-once, no auth.
 Encoder already produces H.264 Annex-B; all routes below reuse it.
 
-## 1. YouTube Live direct push — feasible, easiest
+## 1. YouTube Live direct push — implemented (branch, untested live)
 - YouTube ingest: RTMP(S) `rtmp://a.rtmp.youtube.com/live2/<stream-key>`
   (also RTMPS and HLS ingest). Needs H.264 + AAC audio track
   (silent AAC if no mic), keyframe every 2 s (ours: 1 s, ok),
@@ -28,7 +35,7 @@ Encoder already produces H.264 Annex-B; all routes below reuse it.
     extension approval), notarization. Approval is the long pole.
 - Effort: high, mostly platform signing/entitlement, not video.
 
-## 3. WebRTC P2P (firewall traversal) — feasible
+## 3. WebRTC WHIP publish — implemented (branch, untested live)
 - Browser viewers, sub-second latency, NAT traversal via
   ICE/STUN, TURN relay fallback when symmetric NAT/firewall
   blocks UDP. H.264 is a mandatory-to-implement WebRTC codec,

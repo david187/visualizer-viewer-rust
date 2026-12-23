@@ -87,6 +87,12 @@ pub struct App {
     show_settings: bool,
     settings_draft_dir: String,
     settings_draft_auto_refresh: bool,
+    settings_draft_youtube_key: String,
+    settings_draft_whip_url: String,
+    settings_draft_whip_token: String,
+    ring: crate::h264::Ring,
+    youtube_ctl: crate::publish::Publisher,
+    whip_ctl: crate::publish::Publisher,
     last_control_poll: std::time::Instant,
     // UI state
     panel: Option<Panel>,
@@ -109,6 +115,9 @@ impl App {
         initial_camera: Option<String>,
         stream_frame: crate::stream::SharedFrame,
         stream_note: String,
+        ring: crate::h264::Ring,
+        youtube_ctl: crate::publish::Publisher,
+        whip_ctl: crate::publish::Publisher,
     ) -> Self {
         Self {
             commands,
@@ -144,6 +153,12 @@ impl App {
             show_settings: false,
             settings_draft_dir: String::new(),
             settings_draft_auto_refresh: true,
+            settings_draft_youtube_key: String::new(),
+            settings_draft_whip_url: String::new(),
+            settings_draft_whip_token: String::new(),
+            ring,
+            youtube_ctl,
+            whip_ctl,
             last_control_poll: std::time::Instant::now(),
             panel: Some(Panel::Camera),
             style_applied: false,
@@ -481,6 +496,9 @@ impl App {
     fn open_settings(&mut self) {
         self.settings_draft_dir = self.settings.snapshot_dir.clone();
         self.settings_draft_auto_refresh = self.settings.auto_refresh_controls;
+        self.settings_draft_youtube_key = self.settings.youtube_stream_key.clone();
+        self.settings_draft_whip_url = self.settings.whip_url.clone();
+        self.settings_draft_whip_token = self.settings.whip_token.clone();
         self.show_settings = true;
     }
 
@@ -1721,12 +1739,77 @@ impl eframe::App for App {
                         "Auto-refresh camera controls (reflect device button changes)",
                     );
                     ui.separator();
+                    ui.heading("YouTube Live");
+                    ui.label("Stream key:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_draft_youtube_key)
+                            .password(true),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Start YouTube").clicked() {
+                            let key = self.settings_draft_youtube_key.trim().to_string();
+                            if key.is_empty() {
+                                self.error = Some("YouTube stream key is empty".into());
+                            } else {
+                                self.settings.youtube_stream_key = key.clone();
+                                let _ = self.settings.save();
+                                crate::rtmp::spawn(
+                                    format!("{}/{}", crate::rtmp::YOUTUBE_RTMP_BASE, key),
+                                    std::sync::Arc::clone(&self.ring),
+                                    self.youtube_ctl.clone(),
+                                );
+                            }
+                        }
+                        if ui.button("Stop").clicked() {
+                            self.youtube_ctl.set_enabled(false);
+                        }
+                    });
+                    ui.small(self.youtube_ctl.status());
+                    ui.separator();
+                    ui.heading("WebRTC (WHIP)");
+                    ui.label("WHIP URL (e.g. http://192.168.1.10:8889/cam/whip):");
+                    ui.text_edit_singleline(&mut self.settings_draft_whip_url);
+                    ui.label("Bearer token (optional):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.settings_draft_whip_token)
+                            .password(true),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Start WebRTC").clicked() {
+                            let url = self.settings_draft_whip_url.trim().to_string();
+                            if url.is_empty() {
+                                self.error = Some("WHIP URL is empty".into());
+                            } else {
+                                self.settings.whip_url = url.clone();
+                                self.settings.whip_token =
+                                    self.settings_draft_whip_token.trim().to_string();
+                                let _ = self.settings.save();
+                                crate::whip::spawn(
+                                    url,
+                                    self.settings.whip_token.clone(),
+                                    std::sync::Arc::clone(&self.ring),
+                                    self.whip_ctl.clone(),
+                                );
+                            }
+                        }
+                        if ui.button("Stop").clicked() {
+                            self.whip_ctl.set_enabled(false);
+                        }
+                    });
+                    ui.small(self.whip_ctl.status());
+                    ui.separator();
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
                             self.settings.snapshot_dir =
                                 self.settings_draft_dir.trim().to_string();
                             self.settings.auto_refresh_controls =
                                 self.settings_draft_auto_refresh;
+                            self.settings.youtube_stream_key =
+                                self.settings_draft_youtube_key.trim().to_string();
+                            self.settings.whip_url =
+                                self.settings_draft_whip_url.trim().to_string();
+                            self.settings.whip_token =
+                                self.settings_draft_whip_token.trim().to_string();
                             match self.settings.save() {
                                 Ok(()) => {
                                     self.status = format!(

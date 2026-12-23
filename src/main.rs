@@ -11,7 +11,10 @@ mod h264;
 mod camera_thread;
 mod controls;
 mod settings;
+mod publish;
+mod rtmp;
 mod stream;
+mod whip;
 mod uvc_macos;
 #[cfg(windows)]
 mod dshow;
@@ -25,8 +28,11 @@ fn print_help() {
          \n\
          USAGE:\n\
          \x20 visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]\n\
+         \x20     [--youtube] [--whip <url>]\n\
          \x20     --stream publishes H.264/TS + MJPEG over HTTP for VLC (default port 8080):\n\
          \x20     http://<this-host>:<port>/stream.ts  (LAN only, no auth)\n\
+         \x20     --youtube pushes to YouTube Live using the saved stream key\n\
+         \x20     --whip <url> publishes WebRTC (WHIP) to a forwarding server\n\
          \x20 visualizer-viewer-rust --list-cameras\n\
          \n\
          KEYS: +/- digital zoom · drag pan · wheel zoom · [ ] manual focus ·\n\
@@ -68,6 +74,8 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut initial_camera: Option<String> = None;
     let mut stream_port: Option<u16> = None;
+    let mut autostart_youtube = false;
+    let mut autostart_whip: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -96,6 +104,15 @@ fn main() -> eframe::Result<()> {
                     None => stream_port = Some(8080),
                 }
             }
+            "--youtube" => autostart_youtube = true,
+            "--whip" => {
+                i += 1;
+                autostart_whip = args.get(i).cloned();
+                if autostart_whip.is_none() {
+                    eprintln!("--whip needs a WHIP endpoint URL");
+                    std::process::exit(2);
+                }
+            }
             other => {
                 eprintln!("unknown argument: {other}\n");
                 print_help();
@@ -115,9 +132,49 @@ fn main() -> eframe::Result<()> {
         .expect("spawn camera thread");
 
     let shared_frame = stream::new_shared();
+    // One encode-once H.264 ring shared by LAN TS, YouTube RTMP and
+    // WebRTC WHIP publishers.
+    let ring = h264::new_ring();
+    h264::spawn_encoder(
+        std::sync::Arc::clone(&shared_frame),
+        std::sync::Arc::clone(&ring),
+    );
+    let youtube_ctl = publish::Publisher::new();
+    let whip_ctl = publish::Publisher::new();
+    if autostart_youtube {
+        let settings = settings::Settings::load();
+        if settings.youtube_stream_key.trim().is_empty() {
+            eprintln!("--youtube: no stream key saved in Settings");
+        } else {
+            rtmp::spawn(
+                format!(
+                    "{}/{}",
+                    rtmp::YOUTUBE_RTMP_BASE,
+                    settings.youtube_stream_key.trim()
+                ),
+                std::sync::Arc::clone(&ring),
+                youtube_ctl.clone(),
+            );
+            println!("YouTube Live push starting");
+        }
+    }
+    if let Some(url) = autostart_whip {
+        let settings = settings::Settings::load();
+        whip::spawn(
+            url,
+            settings.whip_token.clone(),
+            std::sync::Arc::clone(&ring),
+            whip_ctl.clone(),
+        );
+        println!("WebRTC WHIP publish starting");
+    }
     let mut stream_note = String::new();
     if let Some(port) = stream_port {
-        match stream::start(port, std::sync::Arc::clone(&shared_frame)) {
+        match stream::start(
+            port,
+            std::sync::Arc::clone(&shared_frame),
+            std::sync::Arc::clone(&ring),
+        ) {
             Ok(()) => {
                 stream_note = format!(
                     "LAN stream on http://<this-host>:{port}/stream.ts (H.264 ~8 Mbps/viewer, VLC: Open Network Stream; no auth)"
@@ -143,7 +200,7 @@ fn main() -> eframe::Result<()> {
         "Visualizer Viewer",
         options,
         Box::new(move |_cc| {
-            Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera, shared_frame, stream_note)))
+            Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera, shared_frame, stream_note, ring, youtube_ctl, whip_ctl)))
         }),
     )
 }
