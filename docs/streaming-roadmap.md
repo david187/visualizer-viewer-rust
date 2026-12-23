@@ -1,0 +1,64 @@
+# Streaming roadmap (plan only, not implemented)
+
+Current: LAN HTTP MJPEG + H.264/MPEG-TS, encode-once, no auth.
+Encoder already produces H.264 Annex-B; all routes below reuse it.
+
+## 1. YouTube Live direct push — feasible, easiest
+- YouTube ingest: RTMP(S) `rtmp://a.rtmp.youtube.com/live2/<stream-key>`
+  (also RTMPS and HLS ingest). Needs H.264 + AAC audio track
+  (silent AAC if no mic), keyframe every 2 s (ours: 1 s, ok),
+  CBR-ish bitrate (ours 8 Mbps ok for 1080p).
+- Work: hand-rolled RTMP client (handshake, connect, publish,
+  FLV-tagged H.264 + AAC) or depend on an RTMP crate; stream key
+  stored in settings (secret: never in repo/logs), UI field +
+  Start/Stop, reconnect with backoff.
+- Firewall: outbound TCP 1935/443 only, works behind NAT/school
+  firewall if outbound allowed. No inbound, no port forward.
+- Effort: medium. Risk: RTMP crate quality vs hand-rolling.
+
+## 2. Google Meet — no direct push API
+- Meet has no RTMP ingest for normal users (Workspace live
+  streaming to YouTube is a Meet feature, not ingest into Meet).
+- Practical route: virtual camera. App presents itself as a
+  webcam; user picks it in Meet/Zoom/Teams.
+  - Windows: Media Foundation virtual camera (Win11) /
+    DirectShow filter (legacy). Needs signed DLL registration.
+  - macOS: CMIO system extension, needs Apple entitlement
+    (com.apple.developer.system-extension.install + camera
+    extension approval), notarization. Approval is the long pole.
+- Effort: high, mostly platform signing/entitlement, not video.
+
+## 3. WebRTC P2P (firewall traversal) — feasible
+- Browser viewers, sub-second latency, NAT traversal via
+  ICE/STUN, TURN relay fallback when symmetric NAT/firewall
+  blocks UDP. H.264 is a mandatory-to-implement WebRTC codec,
+  so our encoder output fits; needs RTP packetisation,
+  SRTP, DTLS, SDP offer/answer, signalling channel.
+- Rust options: webrtc-rs (pure Rust, large dependency tree —
+  audit before adopting) or hand-roll (too much: DTLS+SRTP+ICE).
+- Topology for 20-40 viewers: pure P2P mesh does not scale
+  (uplink = viewers x bitrate). Options:
+  a. SFU server (mediamtx / LiveKit / Janus) on a VPS or school
+     server: app publishes once (WHIP), viewers play (WHEP).
+     Bandwidth: one 8 Mbps uplink; server fans out.
+  b. WHIP/WHEP via mediamtx also gives RTMP/HLS restream to
+     YouTube from the same server.
+- Signalling + TURN need a reachable server; coturn for TURN
+  (bandwidth cost when relayed).
+- Effort: high if self-built, medium if mediamtx sidecar.
+
+## Recommended order
+1. RTMP push to YouTube (direct value, outbound only).
+2. mediamtx-based WHIP publish + WHEP browser viewing for
+   off-LAN viewers, TURN only if UDP blocked in practice.
+3. Virtual camera for Meet/Zoom last (entitlement lead time;
+   start Apple entitlement request early if wanted).
+
+## Cross-cutting
+- Audio: mic capture + AAC/Opus needed for YouTube/WebRTC;
+  currently video-only.
+- Auth: stream key / WHIP token handling, secrets in settings
+  file with restricted permissions, never logged.
+- Bitrate: 8 Mbps fine LAN/YouTube; WebRTC viewers on weak
+  links may want a 2-3 Mbps rendition (second encode or
+  simulcast later).
