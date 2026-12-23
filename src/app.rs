@@ -244,20 +244,9 @@ impl App {
                             self.mirror_h,
                             self.mirror_v,
                         );
-                        // Publish the same processed view to LAN stream clients.
-                        {
-                            let (srgb, sw, sh) =
-                                crop_zoom(&rgb, w, h, self.digital_zoom, self.pan_centre);
-                            self.stream_seq += 1;
-                            if let Ok(mut slot) = self.stream_frame.lock() {
-                                *slot = Some(std::sync::Arc::new((
-                                    srgb,
-                                    sw,
-                                    sh,
-                                    self.stream_seq,
-                                )));
-                            }
-                        }
+                        // Publish the same processed view (with the
+                        // annotation layer) to LAN stream clients.
+                        self.publish_stream(&rgb, w, h);
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
                         match &mut self.texture {
                             Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
@@ -283,6 +272,41 @@ impl App {
                 Event::Info(m) => self.status = m,
             }
         }
+    }
+
+    /// Publish processed frame + annotation layer to stream clients.
+    fn publish_stream(&mut self, rgb: &[u8], w: u32, h: u32) {
+        let (mut srgb, sw, sh) = crop_zoom(rgb, w, h, self.digital_zoom, self.pan_centre);
+        if !self.strokes.is_empty() || self.current_stroke.is_some() {
+            let crop = zoom_uv(self.digital_zoom, self.pan_centre);
+            crate::annotate::rasterize(&mut srgb, sw, sh, crop, &self.strokes);
+            if let Some(cur) = &self.current_stroke {
+                crate::annotate::rasterize(
+                    &mut srgb,
+                    sw,
+                    sh,
+                    crop,
+                    std::slice::from_ref(cur),
+                );
+            }
+        }
+        self.stream_seq += 1;
+        if let Ok(mut slot) = self.stream_frame.lock() {
+            *slot = Some(std::sync::Arc::new((srgb, sw, sh, self.stream_seq)));
+        }
+    }
+
+    /// Re-publish from the last frame (annotation changed while frozen
+    /// or between camera frames, so stream viewers see drawing live).
+    fn republish_stream(&mut self) {
+        let Some((rgb, w, h)) = self.last_rgb.clone() else {
+            return;
+        };
+        let mut rgb = rgb;
+        apply_filter(&mut rgb, self.filter);
+        let (rgb, w, h) =
+            rotate_mirror(&rgb, w, h, self.rotate_deg, self.mirror_h, self.mirror_v);
+        self.publish_stream(&rgb, w, h);
     }
 
     fn snapshot(&mut self) {
@@ -526,6 +550,11 @@ impl App {
 
     fn control_panel(&mut self, ctx: &egui::Context) {
         let Some(panel) = self.panel else { return };
+        if panel == Panel::Annotate {
+            // Overlay (like the web version): floats over the preview
+            // instead of shrinking it. Drawn in update().
+            return;
+        }
         let frame = egui::Frame::none()
             .fill(PANEL_BG)
             .inner_margin(egui::Margin::same(14.0));
@@ -856,10 +885,12 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button("Undo").clicked() {
                 self.strokes.pop();
+                self.republish_stream();
             }
             if ui.button("Clear layer").clicked() {
                 self.strokes.clear();
                 self.current_stroke = None;
+                self.republish_stream();
             }
         });
         ui.small(
@@ -1108,10 +1139,14 @@ impl App {
                         }
                     }
                 }
+                if response.dragged() || response.drag_stopped() {
+                    self.republish_stream();
+                }
                 if response.drag_stopped() {
                     if let Some(cur) = self.current_stroke.take() {
                         self.strokes.push(cur);
                     }
+                    self.republish_stream();
                 }
             }
         }
@@ -1646,6 +1681,25 @@ impl eframe::App for App {
             .show(ctx, |ui| self.preview(ui));
 
         self.floating_toolbar(ctx);
+
+        if self.panel == Some(Panel::Annotate) {
+            egui::Window::new("Annotate")
+                .title_bar(false)
+                .resizable(false)
+                .collapsible(false)
+                .fixed_pos(egui::pos2(RAIL_WIDTH + 12.0, 12.0))
+                .fixed_size(egui::vec2(240.0, 0.0))
+                .frame(
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgba_unmultiplied(0x2b, 0x2b, 0x2b, 235))
+                        .rounding(egui::Rounding::same(12.0))
+                        .inner_margin(egui::Margin::same(14.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(212.0);
+                    self.panel_annotate(ui);
+                });
+        }
 
         if self.show_settings {
             let mut open = true;
