@@ -1,0 +1,111 @@
+//! Visualizer Viewer — document camera viewer in Rust.
+//!
+//! Usage:
+//!   visualizer-viewer-rust [--camera <index|name-substring>]
+//!   visualizer-viewer-rust --list-cameras
+
+mod app;
+mod camera_thread;
+mod controls;
+#[cfg(windows)]
+mod dshow;
+mod transform;
+
+use std::sync::mpsc;
+
+fn print_help() {
+    println!(
+        "visualizer-viewer-rust — camera select / preview / digital zoom / UVC focus+zoom\n\
+         \n\
+         USAGE:\n\
+         \x20 visualizer-viewer-rust [--camera <index|name-substring>]\n\
+         \x20 visualizer-viewer-rust --list-cameras\n\
+         \n\
+         KEYS: +/- digital zoom · drag pan · wheel zoom · [ ] manual focus ·\n\
+         \x20     A autofocus · F freeze · G gridlines · R rotate · M mirror · S snapshot"
+    );
+}
+
+fn list_cameras() -> i32 {
+    let backend = nokhwa::native_api_backend().unwrap_or(nokhwa::utils::ApiBackend::Auto);
+    match nokhwa::query(backend) {
+        Ok(list) => {
+            if list.is_empty() {
+                println!("no cameras found");
+            }
+            for (i, cam) in list.iter().enumerate() {
+                let tag = if controls::is_preferred_camera(&cam.human_name(), &cam.misc()) {
+                    " [preferred]"
+                } else {
+                    ""
+                };
+                println!(
+                    "{i}: {}{tag}\n    index={:?} description={} misc={}",
+                    cam.human_name(),
+                    cam.index(),
+                    cam.description(),
+                    cam.misc()
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("camera enumeration failed: {e}");
+            1
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut initial_camera: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                print_help();
+                return Ok(());
+            }
+            "--list-cameras" => {
+                std::process::exit(list_cameras());
+            }
+            "--camera" => {
+                i += 1;
+                initial_camera = args.get(i).cloned();
+                if initial_camera.is_none() {
+                    eprintln!("--camera needs an index or name substring");
+                    std::process::exit(2);
+                }
+            }
+            other => {
+                eprintln!("unknown argument: {other}\n");
+                print_help();
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<camera_thread::Command>();
+    // Bounded event queue: preview frames are dropped under back-pressure
+    // instead of accumulating latency (see camera_thread).
+    let (event_tx, event_rx) = mpsc::sync_channel::<camera_thread::Event>(8);
+    std::thread::Builder::new()
+        .name("camera".into())
+        .spawn(move || camera_thread::run(cmd_rx, event_tx))
+        .expect("spawn camera thread");
+
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1280.0, 800.0])
+            .with_title("Visualizer Viewer (Rust) — document camera"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "visualizer-viewer-rust",
+        options,
+        Box::new(move |_cc| {
+            Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera)))
+        }),
+    )
+}
