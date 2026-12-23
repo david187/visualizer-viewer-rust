@@ -32,6 +32,10 @@ zoom in/out 與 focus 控制，作為原廠大型桌面軟件的輕量替代。
   （`Documents/visualizer_viewer`），含當下 zoom 裁切/rotate/mirror/filter。
 - **Settings**：頂部 menu bar → File → Settings… 彈窗設定 snapshot 資料夾
   與 control 自動刷新；設定存 `Documents/visualizer_viewer/settings.json`。
+- **macOS 硬件 control**：經 IOKit `IOUSBDeviceInterface300::DeviceRequest`
+  發標準 UVC class request（focus/zoom/exposure/WB/brightness 等），
+  唔 claim VideoControl interface，同 AVFoundation 擷取並存。
+  描述符解析有 unit test；IOKit FFI 未喺真 Mac 驗證。
 - **參數變化回呼（等效實現）**：標準 UVC/DirectShow 冇 push 通知，
   改為每秒 poll 一次 control 值（拖動滑桿時跳過），機身按鈕或外部改動
   會反映返 UI；可在 Settings 關閉。
@@ -96,6 +100,7 @@ src/camera_thread.rs  擷取執行緒（nokhwa + 控制命令/事件通道）
 src/dshow.rs          Windows DirectShow IAMCameraControl/IAMVideoProcAmp
 src/controls.rs       control 狀態模型、格式挑選、preferred camera 識別
 src/settings.rs       設定持久化（snapshot 資料夾、control 自動刷新）
+src/uvc_macos.rs      macOS IOKit UVC control（DeviceRequest，唔 claim interface）
 src/transform.rs      數位 zoom 裁切、rotate/mirror、video filter
 ```
 

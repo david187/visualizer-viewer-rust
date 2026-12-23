@@ -55,6 +55,8 @@ struct Session {
     camera: Camera,
     #[cfg(windows)]
     dshow: Option<crate::dshow::DShowControls>,
+    #[cfg(target_os = "macos")]
+    uvc: Option<crate::uvc_macos::UvcMacosControls>,
     frames: u32,
     fps_window_start: Instant,
     fps: f32,
@@ -67,6 +69,12 @@ impl Session {
         #[cfg(windows)]
         if let Some(ds) = &self.dshow {
             merged.extend(ds.read_all());
+        }
+        // macOS: standard UVC controls via IOKit (AVFoundation exposes
+        // almost none).
+        #[cfg(target_os = "macos")]
+        if let Some(uvc) = &self.uvc {
+            merged.extend(uvc.read_all());
         }
         // …then anything else nokhwa reports that we do not already have.
         if let Ok(list) = self.camera.camera_controls() {
@@ -95,6 +103,16 @@ impl Session {
                 Err(e) => {
                     // Fall through to nokhwa, but keep the DirectShow
                     // error if that also fails.
+                    let fallback = self.set_control_nokhwa(kind, value, auto);
+                    return fallback.map_err(|e2| format!("{e}; nokhwa fallback: {e2}"));
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(uvc) = &self.uvc {
+            match uvc.set(kind, value, auto) {
+                Ok(state) => return Ok(state),
+                Err(e) => {
                     let fallback = self.set_control_nokhwa(kind, value, auto);
                     return fallback.map_err(|e2| format!("{e}; nokhwa fallback: {e2}"));
                 }
@@ -228,13 +246,23 @@ fn open_session(
             Err(e) => (None, format!("nokhwa (DirectShow unavailable: {e})")),
         }
     };
-    #[cfg(not(windows))]
-    let backend_note = "nokhwa native (V4L2/AVFoundation)".to_string();
+    #[cfg(target_os = "macos")]
+    let (uvc, backend_note) = match crate::uvc_macos::UvcMacosControls::open() {
+        Ok(u) => (
+            Some(u),
+            "IOKit UVC (DeviceRequest) + AVFoundation capture".to_string(),
+        ),
+        Err(e) => (None, format!("nokhwa AVFoundation (IOKit UVC unavailable: {e})")),
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let backend_note = "nokhwa native (V4L2)".to_string();
 
     let session = Session {
         camera,
         #[cfg(windows)]
         dshow,
+        #[cfg(target_os = "macos")]
+        uvc,
         frames: 0,
         fps_window_start: Instant::now(),
         fps: 0.0,

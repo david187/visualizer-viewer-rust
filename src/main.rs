@@ -8,6 +8,7 @@ mod app;
 mod camera_thread;
 mod controls;
 mod settings;
+mod uvc_macos;
 #[cfg(windows)]
 mod dshow;
 mod transform;
