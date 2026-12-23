@@ -36,13 +36,19 @@ Encoder already produces H.264 Annex-B; all routes below reuse it.
   SRTP, DTLS, SDP offer/answer, signalling channel.
 - Rust options: webrtc-rs (pure Rust, large dependency tree —
   audit before adopting) or hand-roll (too much: DTLS+SRTP+ICE).
-- Topology for 20-40 viewers: pure P2P mesh does not scale
-  (uplink = viewers x bitrate). Options:
-  a. SFU server (mediamtx / LiveKit / Janus) on a VPS or school
-     server: app publishes once (WHIP), viewers play (WHEP).
-     Bandwidth: one 8 Mbps uplink; server fans out.
-  b. WHIP/WHEP via mediamtx also gives RTMP/HLS restream to
-     YouTube from the same server.
+- Intended uses (special cases, not the 20-40 viewer LAN case):
+  a. 1:1 viewing: teacher/remote support watches one classroom
+     camera. Pure P2P is fine here: one uplink, sub-second,
+     ICE/STUN traversal, TURN only if UDP blocked.
+  b. Cross-network / cross-VLAN contribution feed: app publishes
+     once over WebRTC (WHIP) to a forwarding server (mediamtx /
+     LiveKit / Janus) sitting in another VLAN or on a VPS; the
+     server fans out to viewers (WHEP/HLS) and can restream
+     RTMP to YouTube. This replaces "open inbound ports / route
+     between VLANs" with one outbound connection from the app.
+     Bandwidth: one 8 Mbps uplink from the classroom.
+- Not for 20-40 direct viewers: mesh uplink = viewers x bitrate.
+  That case stays LAN TS/MJPEG or server fan-out above.
 - Signalling + TURN need a reachable server; coturn for TURN
   (bandwidth cost when relayed).
 - Effort: high if self-built, medium if mediamtx sidecar.
