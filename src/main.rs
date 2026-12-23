@@ -20,7 +20,7 @@ use std::sync::mpsc;
 
 fn print_help() {
     println!(
-        "visualizer-viewer-rust — camera select / preview / digital zoom / UVC focus+zoom\n\
+        "Visualizer Viewer — camera select / preview / digital zoom / UVC focus+zoom\n\
          \n\
          USAGE:\n\
          \x20 visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]\n\
@@ -131,11 +131,11 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0])
-            .with_title("Visualizer Viewer (Rust) — document camera"),
+            .with_title("Visualizer Viewer"),
         ..Default::default()
     };
     eframe::run_native(
-        "visualizer-viewer-rust",
+        "Visualizer Viewer",
         options,
         Box::new(move |_cc| {
             Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera, shared_frame, stream_note)))
