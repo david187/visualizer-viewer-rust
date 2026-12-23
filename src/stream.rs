@@ -39,7 +39,7 @@ fn encode_jpeg(rgb: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn handle_client(mut sock: TcpStream, cache: CachedJpeg) {
+fn handle_client(mut sock: TcpStream, cache: CachedJpeg, ring: crate::h264::Ring) {
     let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
     // Slow/stuck viewers get dropped instead of pinning a thread.
     let _ = sock.set_write_timeout(Some(Duration::from_secs(10)));
@@ -98,6 +98,47 @@ fn handle_client(mut sock: TcpStream, cache: CachedJpeg) {
                 last_seq = seq;
             }
         }
+        "/stream.ts" => {
+            // H.264/MPEG-TS: ~5 Mbps per viewer, encode-once ring.
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+            if sock.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            // Join at the most recent keyframe so decoding starts clean.
+            // Pace delivery by PTS: bursting the ring backlog at line
+            // rate makes players advance their clock instantly, after
+            // which realtime chunks arrive "late" (VLC: ES_OUT PCR
+            // called too late, pts_delay keeps growing).
+            let mut next_id: u64 = 0;
+            let mut pace_start: Option<(Instant, u64)> = None;
+            loop {
+                let chunk = {
+                    let q = match ring.lock() { Ok(q) => q, Err(_) => return };
+                    if next_id == 0 {
+                        q.iter().rev().find(|c| c.keyframe).cloned()
+                    } else {
+                        q.iter().find(|c| c.id == next_id).cloned().or_else(|| {
+                            q.iter().rev().find(|c| c.keyframe).cloned()
+                        })
+                    }
+                };
+                match chunk {
+                    Some(c) => {
+                        let (t0, pts0) = *pace_start.get_or_insert((Instant::now(), c.pts_ms));
+                        let due = t0 + Duration::from_millis(c.pts_ms.saturating_sub(pts0));
+                        let now = Instant::now();
+                        if due > now {
+                            std::thread::sleep(due - now);
+                        }
+                        if sock.write_all(&c.ts).is_err() {
+                            return;
+                        }
+                        next_id = c.id + 1;
+                    }
+                    None => std::thread::sleep(Duration::from_millis(15)),
+                }
+            }
+        }
         "/snapshot.jpg" => {
             let jpeg = cache.lock().ok().and_then(|g| g.clone()).map(|(_, j)| j);
             match jpeg {
@@ -117,7 +158,7 @@ fn handle_client(mut sock: TcpStream, cache: CachedJpeg) {
             }
         }
         _ => {
-            let body = b"Visualizer Viewer stream: /stream.mjpg (VLC network stream), /snapshot.jpg\n";
+            let body = b"Visualizer Viewer stream: /stream.ts (H.264, VLC network stream), /stream.mjpg, /snapshot.jpg\n";
             let head = format!(
                 "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
@@ -135,6 +176,8 @@ pub fn start(port: u16, shared: SharedFrame) -> Result<(), String> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .map_err(|e| format!("stream server bind 0.0.0.0:{port}: {e}"))?;
     let cache: CachedJpeg = Arc::new(Mutex::new(None));
+    let ring = crate::h264::new_ring();
+    crate::h264::spawn_encoder(Arc::clone(&shared), Arc::clone(&ring));
     // Single encoder thread: encode-once into the shared cache.
     {
         let shared = Arc::clone(&shared);
@@ -183,8 +226,9 @@ pub fn start(port: u16, shared: SharedFrame) -> Result<(), String> {
                         clients.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let clients = Arc::clone(&clients);
                         let cache = Arc::clone(&cache);
+                        let ring = Arc::clone(&ring);
                         std::thread::spawn(move || {
-                            handle_client(sock, cache);
+                            handle_client(sock, cache, ring);
                             clients.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                         });
                     }

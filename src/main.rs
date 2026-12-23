@@ -5,6 +5,7 @@
 //!   visualizer-viewer-rust --list-cameras
 
 mod app;
+mod h264;
 mod camera_thread;
 mod controls;
 mod settings;
@@ -22,8 +23,8 @@ fn print_help() {
          \n\
          USAGE:\n\
          \x20 visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]\n\
-         \x20     --stream publishes MJPEG over HTTP for VLC (default port 8080):\n\
-         \x20     http://<this-host>:<port>/stream.mjpg  (LAN only, no auth)\n\
+         \x20     --stream publishes H.264/TS + MJPEG over HTTP for VLC (default port 8080):\n\
+         \x20     http://<this-host>:<port>/stream.ts  (LAN only, no auth)\n\
          \x20 visualizer-viewer-rust --list-cameras\n\
          \n\
          KEYS: +/- digital zoom · drag pan · wheel zoom · [ ] manual focus ·\n\
@@ -117,7 +118,7 @@ fn main() -> eframe::Result<()> {
         match stream::start(port, std::sync::Arc::clone(&shared_frame)) {
             Ok(()) => {
                 stream_note = format!(
-                    "LAN stream on http://<this-host>:{port}/stream.mjpg (VLC: Open Network Stream; no auth)"
+                    "LAN stream on http://<this-host>:{port}/stream.ts (H.264 ~8 Mbps/viewer, VLC: Open Network Stream; no auth)"
                 );
                 println!("{stream_note}");
             }
