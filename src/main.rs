@@ -4,6 +4,7 @@
 //!   visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]
 //!   visualizer-viewer-rust --list-cameras
 
+mod annotate;
 mod app;
 mod h264;
 mod camera_thread;

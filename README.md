@@ -38,7 +38,12 @@ emoji），hover 有 tooltip。
   sharpness、gamma、gain、backlight、pan/tilt/iris），含 Auto 開關與 Reset。
 - **顯示調整**：freeze、gridlines、rotate 90°×4、mirror H/V、
   9 種 video filter。
-- **Snapshot**：存 PNG，預設到 `文件/visualizer_viewer`
+- **Annotate 畫布圖層**：左 rail 筆形 icon 開 panel，工具 Pen／Line／Rectangle／
+  Circle／Eraser，6 色 palette＋自訂顏色，線條粗幼 1–24px，Undo／Clear layer。
+  圖形以全圖 UV 座標儲存，跟數位 zoom/pan 移動；panel 開住嗰陣拖曳係畫線，
+  閂咗先係 pan。
+- **Snapshot**：存 PNG，預設到 `文件/visualizer_viewer`；畫布有內容嗰陣同時存
+  一張乾淨版同 `visualizer-<時間>-annotated.png` 有畫布版。
   （`Documents/visualizer_viewer`），含當下 zoom 裁切/rotate/mirror/filter。
 - **LAN 實時串流（opt-in）**：`--stream [port]`（預設 8080）。主路線 H.264/MPEG-TS：
   VLC「開啟網路串流」入 `http://<主機IP>:8080/stream.ts`，約 8 Mbps/觀眾，

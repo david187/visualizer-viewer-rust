@@ -3,6 +3,7 @@
 //! black preview canvas, and a floating bottom toolbar. All camera
 //! logic lives in the capture thread; this file is UI only.
 
+use crate::annotate::{Shape, Stroke};
 use crate::camera_thread::{Command, Event};
 use crate::controls::{is_preferred_camera, is_primary, ControlState};
 use crate::settings::Settings;
@@ -28,6 +29,16 @@ enum Panel {
     Focus,
     Image,
     Adjust,
+    Annotate,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AnnotateTool {
+    Pen,
+    Line,
+    Rect,
+    Circle,
+    Eraser,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +50,7 @@ enum Icon {
     Image,
     Adjust,
     Snapshot,
+    Annotate,
     Settings,
     About,
 }
@@ -82,6 +94,12 @@ pub struct App {
     flash_until: Option<std::time::Instant>,
     stream_frame: crate::stream::SharedFrame,
     stream_seq: u64,
+    // Annotation layer (UV coordinates, see annotate.rs)
+    strokes: Vec<Stroke>,
+    annotate_tool: AnnotateTool,
+    annotate_color: [u8; 3],
+    annotate_width: f32,
+    current_stroke: Option<Stroke>,
 }
 
 impl App {
@@ -132,6 +150,11 @@ impl App {
             flash_until: None,
             stream_frame,
             stream_seq: 0,
+            strokes: Vec::new(),
+            annotate_tool: AnnotateTool::Pen,
+            annotate_color: [255, 60, 60],
+            annotate_width: 4.0,
+            current_stroke: None,
         }
     }
 
@@ -284,11 +307,37 @@ impl App {
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let path = dir.join(format!("visualizer-{stamp}.png"));
+        // Annotated copy alongside, only when the layer has content.
+        let annotated = if self.strokes.is_empty() {
+            None
+        } else {
+            let mut with = rgb.clone();
+            let crop = zoom_uv(self.digital_zoom, self.pan_centre);
+            crate::annotate::rasterize(&mut with, w, h, crop, &self.strokes);
+            Some(dir.join(format!("visualizer-{stamp}-annotated.png")))
+                .and_then(|p| image::RgbImage::from_raw(w, h, with).map(|img| (p, img)))
+        };
         match image::RgbImage::from_raw(w, h, rgb) {
             Some(img) => match img.save(&path) {
                 Ok(()) => {
-                    self.status = format!("snapshot saved: {}", path.display());
                     self.error = None;
+                    match annotated {
+                        Some((apath, aimg)) => match aimg.save(&apath) {
+                            Ok(()) => {
+                                self.status = format!(
+                                    "snapshot saved: {} + {}",
+                                    path.display(),
+                                    apath.display()
+                                )
+                            }
+                            Err(e) => {
+                                self.error = Some(format!("save annotated snapshot: {e}"))
+                            }
+                        },
+                        None => {
+                            self.status = format!("snapshot saved: {}", path.display())
+                        }
+                    }
                 }
                 Err(e) => self.error = Some(format!("save snapshot: {e}")),
             },
@@ -424,12 +473,13 @@ impl App {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let items: [(Icon, Panel, &str); 5] = [
+                let items: [(Icon, Panel, &str); 6] = [
                     (Icon::Camera, Panel::Camera, "Camera"),
                     (Icon::Zoom, Panel::Zoom, "Zoom"),
                     (Icon::Focus, Panel::Focus, "Focus"),
                     (Icon::Image, Panel::Image, "Image"),
                     (Icon::Adjust, Panel::Adjust, "Adjust"),
+                    (Icon::Annotate, Panel::Annotate, "Annotate"),
                 ];
                 for (icon, panel, tip) in items {
                     if rail_button(ui, icon, tip, self.panel == Some(panel), false) {
@@ -491,6 +541,7 @@ impl App {
                     Panel::Focus => self.panel_focus(ui),
                     Panel::Image => self.panel_image(ui),
                     Panel::Adjust => self.panel_adjust(ui),
+                    Panel::Annotate => self.panel_annotate(ui),
                 });
             });
     }
@@ -724,6 +775,99 @@ impl App {
         }
     }
 
+    fn panel_annotate(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Annotate");
+        ui.small(
+            egui::RichText::new("Draw on the preview while this panel is open. Snapshot saves a clean copy plus an annotated copy.")
+                .color(TEXT_DIM),
+        );
+        ui.add_space(6.0);
+        let tools = [
+            (AnnotateTool::Pen, "Pen"),
+            (AnnotateTool::Line, "Line"),
+            (AnnotateTool::Rect, "Rectangle"),
+            (AnnotateTool::Circle, "Circle"),
+            (AnnotateTool::Eraser, "Eraser"),
+        ];
+        for (tool, label) in tools {
+            if ui
+                .add_sized(
+                    [ui.available_width(), 32.0],
+                    egui::Button::new(label)
+                        .fill(if self.annotate_tool == tool {
+                            ACCENT
+                        } else {
+                            egui::Color32::from_rgb(0x3a, 0x3a, 0x3a)
+                        }),
+                )
+                .clicked()
+            {
+                self.annotate_tool = tool;
+            }
+            ui.add_space(2.0);
+        }
+        ui.add_space(8.0);
+        ui.label("Colour");
+        ui.horizontal(|ui| {
+            let palette: [[u8; 3]; 6] = [
+                [255, 60, 60],
+                [255, 200, 40],
+                [60, 220, 90],
+                [60, 160, 255],
+                [255, 255, 255],
+                [20, 20, 20],
+            ];
+            for c in palette {
+                let selected = self.annotate_color == c;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    egui::Rounding::same(6.0),
+                    egui::Color32::from_rgb(c[0], c[1], c[2]),
+                );
+                if selected {
+                    ui.painter().rect_stroke(
+                        rect,
+                        egui::Rounding::same(6.0),
+                        egui::Stroke::new(2.5_f32, egui::Color32::WHITE),
+                    );
+                }
+                if resp.clicked() {
+                    self.annotate_color = c;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Custom");
+            let mut col = egui::Color32::from_rgb(
+                self.annotate_color[0],
+                self.annotate_color[1],
+                self.annotate_color[2],
+            );
+            if ui.color_edit_button_srgba(&mut col).changed() {
+                self.annotate_color = [col.r(), col.g(), col.b()];
+            }
+        });
+        ui.add_space(8.0);
+        ui.label(format!("Stroke width  {:.0} px", self.annotate_width));
+        ui.add(egui::Slider::new(&mut self.annotate_width, 1.0..=24.0).show_value(false));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button("Undo").clicked() {
+                self.strokes.pop();
+            }
+            if ui.button("Clear layer").clicked() {
+                self.strokes.clear();
+                self.current_stroke = None;
+            }
+        });
+        ui.small(
+            egui::RichText::new(format!("{} shape(s) on layer", self.strokes.len()))
+                .color(TEXT_DIM),
+        );
+    }
+
     fn panel_adjust(&mut self, ui: &mut egui::Ui) {
         section(ui, "Exposure / white balance / adjustment");
         let others: Vec<ControlState> = self
@@ -876,6 +1020,102 @@ impl App {
             }
         }
 
+        // Annotation layer: draw + interact (only while panel open
+        // does dragging draw; otherwise drag pans as before).
+        {
+            let to_screen = |p: (f32, f32)| {
+                egui::pos2(
+                    rect.left() + (p.0 - u0) / (u1 - u0) * rect.width(),
+                    rect.top() + (p.1 - v0) / (v1 - v0) * rect.height(),
+                )
+            };
+            let width_scale = rect.width() / (fw.max(1) as f32) * self.digital_zoom;
+            let draw_stroke = |painter: &egui::Painter, stroke: &Stroke| {
+                let pts = stroke.shape.hit_points();
+                let egui_stroke = egui::Stroke::new(
+                    (stroke.width * width_scale).max(1.0),
+                    egui::Color32::from_rgb(stroke.color[0], stroke.color[1], stroke.color[2]),
+                );
+                for seg in pts.windows(2) {
+                    painter.line_segment([to_screen(seg[0]), to_screen(seg[1])], egui_stroke);
+                }
+            };
+            for stroke in &self.strokes {
+                draw_stroke(&painter, stroke);
+            }
+            if let Some(cur) = &self.current_stroke {
+                draw_stroke(&painter, cur);
+            }
+
+            if self.panel == Some(Panel::Annotate) {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let uv = (
+                        u0 + (pos.x - rect.left()) / rect.width() * (u1 - u0),
+                        v0 + (pos.y - rect.top()) / rect.height() * (v1 - v0),
+                    );
+                    if response.drag_started() {
+                        self.current_stroke = match self.annotate_tool {
+                            AnnotateTool::Pen => Some(Stroke {
+                                shape: Shape::Pen(vec![uv]),
+                                color: self.annotate_color,
+                                width: self.annotate_width,
+                            }),
+                            AnnotateTool::Line => Some(Stroke {
+                                shape: Shape::Line(uv, uv),
+                                color: self.annotate_color,
+                                width: self.annotate_width,
+                            }),
+                            AnnotateTool::Rect => Some(Stroke {
+                                shape: Shape::Rect(uv, uv),
+                                color: self.annotate_color,
+                                width: self.annotate_width,
+                            }),
+                            AnnotateTool::Circle => Some(Stroke {
+                                shape: Shape::Circle(uv, uv),
+                                color: self.annotate_color,
+                                width: self.annotate_width,
+                            }),
+                            AnnotateTool::Eraser => None,
+                        };
+                    }
+                    if response.dragged() {
+                        match self.annotate_tool {
+                            AnnotateTool::Eraser => {
+                                let thresh = 0.02 / self.digital_zoom;
+                                self.strokes.retain(|st| {
+                                    !st.shape.hit_points().iter().any(|p| {
+                                        (p.0 - uv.0).powi(2) + (p.1 - uv.1).powi(2)
+                                            < thresh * thresh
+                                    })
+                                });
+                            }
+                            _ => {
+                                if let Some(cur) = &mut self.current_stroke {
+                                    match &mut cur.shape {
+                                        Shape::Pen(pts) => {
+                                            if pts.last().map_or(true, |l| {
+                                                (l.0 - uv.0).abs() + (l.1 - uv.1).abs() > 0.001
+                                            }) {
+                                                pts.push(uv);
+                                            }
+                                        }
+                                        Shape::Line(_, b)
+                                        | Shape::Rect(_, b)
+                                        | Shape::Circle(_, b) => *b = uv,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if response.drag_stopped() {
+                    if let Some(cur) = self.current_stroke.take() {
+                        self.strokes.push(cur);
+                    }
+                }
+            }
+        }
+
         // Zoomer-map: where the crop sits inside the full frame.
         if self.digital_zoom > 1.01 {
             let map_w = 140.0;
@@ -906,7 +1146,7 @@ impl App {
             );
         }
 
-        if response.dragged() && self.digital_zoom > 1.01 {
+        if response.dragged() && self.digital_zoom > 1.01 && self.panel != Some(Panel::Annotate) {
             let d = response.drag_delta();
             self.pan_centre.0 -= d.x / rect.width() / self.digital_zoom;
             self.pan_centre.1 -= d.y / rect.height() / self.digital_zoom;
@@ -1286,6 +1526,18 @@ fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: egui:
                 egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
             );
             painter.circle_filled(c, 2.4, egui::Color32::WHITE);
+        }
+        Icon::Annotate => {
+            // Pen nib diagonal with a baseline stroke.
+            painter.line_segment(
+                [egui::pos2(c.x - 3.0, c.y + 9.0), egui::pos2(c.x + 9.0, c.y - 9.0)],
+                egui::Stroke::new(3.2_f32, color),
+            );
+            painter.line_segment(
+                [egui::pos2(c.x - 8.0, c.y + 12.0), egui::pos2(c.x + 2.0, c.y + 12.0)],
+                s,
+            );
+            painter.circle_filled(egui::pos2(c.x - 5.0, c.y + 11.0), 2.0, color);
         }
         Icon::Settings => {
             // Gear: ring + eight spokes + hub.
