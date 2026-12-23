@@ -1,5 +1,7 @@
-//! egui front-end: camera picker, live preview with digital zoom/pan,
-//! hardware focus/zoom controls, and the original's core adjustments.
+//! egui front-end: dark theme with a narrow left icon rail (like the
+//! vendor's web version), a collapsible control panel beside it, a
+//! black preview canvas, and a floating bottom toolbar. All camera
+//! logic lives in the capture thread; this file is UI only.
 
 use crate::camera_thread::{Command, Event};
 use crate::controls::{is_preferred_camera, is_primary, ControlState};
@@ -8,6 +10,38 @@ use crate::transform::{apply_filter, crop_zoom, rotate_mirror, zoom_uv, VideoFil
 use eframe::egui;
 use nokhwa::utils::{CameraFormat, CameraInfo, KnownCameraControl};
 use std::sync::mpsc::{Receiver, Sender};
+
+// Palette: charcoal rail/panels on a pure-black canvas, one soft accent.
+const RAIL_BG: egui::Color32 = egui::Color32::from_rgb(0x33, 0x33, 0x33);
+const PANEL_BG: egui::Color32 = egui::Color32::from_rgb(0x2b, 0x2b, 0x2b);
+const CANVAS_BG: egui::Color32 = egui::Color32::BLACK;
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x5a, 0xa9, 0xe6);
+const ICON_IDLE: egui::Color32 = egui::Color32::from_rgb(0xb8, 0xb8, 0xb8);
+const TEXT_DIM: egui::Color32 = egui::Color32::from_rgb(0x9a, 0x9a, 0x9a);
+const RAIL_WIDTH: f32 = 56.0;
+const PANEL_WIDTH: f32 = 280.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Camera,
+    Zoom,
+    Focus,
+    Image,
+    Adjust,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Icon {
+    Camera,
+    Zoom,
+    Focus,
+    Rotate,
+    Image,
+    Adjust,
+    Snapshot,
+    Settings,
+    About,
+}
 
 pub struct App {
     commands: Sender<Command>,
@@ -42,6 +76,10 @@ pub struct App {
     settings_draft_dir: String,
     settings_draft_auto_refresh: bool,
     last_control_poll: std::time::Instant,
+    // UI state
+    panel: Option<Panel>,
+    style_applied: bool,
+    flash_until: Option<std::time::Instant>,
 }
 
 impl App {
@@ -81,6 +119,9 @@ impl App {
             settings_draft_dir: String::new(),
             settings_draft_auto_refresh: true,
             last_control_poll: std::time::Instant::now(),
+            panel: Some(Panel::Camera),
+            style_applied: false,
+            flash_until: None,
         }
     }
 
@@ -202,6 +243,9 @@ impl App {
             self.error = Some("no frame to snapshot yet".into());
             return;
         };
+        // Shutter flash for immediate feedback.
+        self.flash_until =
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
         let mut rgb = rgb.clone();
         apply_filter(&mut rgb, self.filter);
         let (rgb, w, h) = rotate_mirror(&rgb, *w, *h, self.rotate_deg, self.mirror_h, self.mirror_v);
@@ -287,49 +331,148 @@ impl App {
         }
     }
 
-    /// Slider + optional auto checkbox for one hardware control.
-    /// Returns true if the user changed something (command already sent).
-    fn control_widget(&self, ui: &mut egui::Ui, state: &ControlState, label: &str) {
-        ui.horizontal(|ui| {
-            ui.label(label);
-            if ui.small_button("Reset").clicked() {
-                self.send(Command::SetControl {
-                    kind: state.kind,
-                    value: state.default,
-                    auto: Some(false),
-                });
-            }
-            if let Some(auto) = state.auto {
-                let mut checked = auto;
-                if ui.checkbox(&mut checked, "Auto").changed() {
-                    self.send(Command::SetControl {
-                        kind: state.kind,
-                        value: state.value,
-                        auto: Some(checked),
-                    });
-                }
-            }
-        });
-        let mut value = state.value;
-        let slider = egui::Slider::new(&mut value, state.min..=state.max)
-            .step_by(state.step.max(1) as f64)
-            .show_value(true);
-        if ui.add(slider).changed() {
-            // Dragging a value slider implies manual control, matching
-            // the original's Manual Focus behaviour.
-            self.send(Command::SetControl {
-                kind: state.kind,
-                value: state.clamp_value(value),
-                auto: Some(false),
-            });
+    fn apply_style(&mut self, ctx: &egui::Context) {
+        if self.style_applied {
+            return;
         }
-        if state.range_is_approx {
-            ui.small("range approximated (driver reported no min/max)");
+        self.style_applied = true;
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = PANEL_BG;
+        visuals.window_fill = PANEL_BG;
+        visuals.extreme_bg_color = egui::Color32::from_rgb(0x1e, 0x1e, 0x1e);
+        visuals.faint_bg_color = egui::Color32::from_rgb(0x36, 0x36, 0x36);
+        visuals.selection.bg_fill = ACCENT;
+        visuals.hyperlink_color = ACCENT;
+        visuals.widgets.noninteractive.bg_fill = PANEL_BG;
+        visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x3d, 0x3d, 0x3d);
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(0x3d, 0x3d, 0x3d);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(0x4a, 0x4a, 0x4a);
+        visuals.widgets.active.bg_fill = ACCENT;
+        visuals.widgets.open.bg_fill = egui::Color32::from_rgb(0x45, 0x45, 0x45);
+        for w in [
+            &mut visuals.widgets.noninteractive,
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            w.rounding = egui::Rounding::same(6.0);
         }
+        ctx.set_visuals(visuals);
+
+        let mut style = (*ctx.style()).clone();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.slider_width = 150.0;
+        style.text_styles.insert(
+            egui::TextStyle::Heading,
+            egui::FontId::proportional(19.0),
+        );
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, egui::FontId::proportional(12.0));
+        ctx.set_style(style);
     }
 
-    fn side_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Select Camera");
+    fn open_settings(&mut self) {
+        self.settings_draft_dir = self.settings.snapshot_dir.clone();
+        self.settings_draft_auto_refresh = self.settings.auto_refresh_controls;
+        self.show_settings = true;
+    }
+
+    // ---- icon rail -------------------------------------------------
+
+    fn rail(&mut self, ctx: &egui::Context) {
+        let frame = egui::Frame::none()
+            .fill(RAIL_BG)
+            .inner_margin(egui::Margin::same(4.0));
+        egui::SidePanel::left("rail")
+            .exact_width(RAIL_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                let items: [(Icon, Panel, &str); 5] = [
+                    (Icon::Camera, Panel::Camera, "Camera"),
+                    (Icon::Zoom, Panel::Zoom, "Zoom"),
+                    (Icon::Focus, Panel::Focus, "Focus"),
+                    (Icon::Image, Panel::Image, "Image"),
+                    (Icon::Adjust, Panel::Adjust, "Adjust"),
+                ];
+                for (icon, panel, tip) in items {
+                    if rail_button(ui, icon, tip, self.panel == Some(panel), false) {
+                        // Clicking the open panel's icon collapses it.
+                        self.panel = if self.panel == Some(panel) {
+                            None
+                        } else {
+                            Some(panel)
+                        };
+                    }
+                    // Rotate is a direct action (like the web version's rail),
+                    // sitting between Focus and Image; it opens no panel.
+                    if panel == Panel::Focus
+                        && rail_button(
+                            ui,
+                            Icon::Rotate,
+                            &format!("Rotate 90° (R) — now {}°", self.rotate_deg),
+                            false,
+                            false,
+                        )
+                    {
+                        self.rotate_deg = (self.rotate_deg + 90) % 360;
+                    }
+                }
+                ui.add_space(10.0);
+                if rail_button(ui, Icon::Snapshot, "Snapshot (S)", false, true) {
+                    self.snapshot();
+                }
+                // Settings / About pinned to the bottom of the rail.
+                let bottom = ui.max_rect().bottom();
+                let used = 2.0 * 52.0 + 4.0;
+                let gap = (bottom - ui.cursor().top() - used).max(0.0);
+                ui.add_space(gap);
+                if rail_button(ui, Icon::Settings, "Settings", self.show_settings, false) {
+                    self.open_settings();
+                }
+                if rail_button(ui, Icon::About, "About", self.show_about, false) {
+                    self.show_about = !self.show_about;
+                }
+            });
+    }
+
+    // ---- collapsible control panel ---------------------------------
+
+    fn control_panel(&mut self, ctx: &egui::Context) {
+        let Some(panel) = self.panel else { return };
+        let frame = egui::Frame::none()
+            .fill(PANEL_BG)
+            .inner_margin(egui::Margin::same(14.0));
+        egui::SidePanel::left("panel")
+            .exact_width(PANEL_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(frame)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| match panel {
+                    Panel::Camera => self.panel_camera(ui),
+                    Panel::Zoom => self.panel_zoom(ui),
+                    Panel::Focus => self.panel_focus(ui),
+                    Panel::Image => self.panel_image(ui),
+                    Panel::Adjust => self.panel_adjust(ui),
+                });
+            });
+    }
+
+    fn panel_camera(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Camera");
         let selected_label = self
             .selected_camera
             .and_then(|i| self.cameras.get(i))
@@ -369,8 +512,8 @@ impl App {
         });
 
         if !self.formats.is_empty() {
-            ui.separator();
-            ui.label("Resolution / format");
+            ui.add_space(6.0);
+            section(ui, "Resolution / format");
             let current = self
                 .active_format
                 .map(|f| f.to_string())
@@ -396,8 +539,22 @@ impl App {
             }
         }
 
-        ui.separator();
-        ui.heading("Zoom");
+        ui.add_space(10.0);
+        ui.small(
+            egui::RichText::new(format!("Control backend: {}", self.control_backend))
+                .color(TEXT_DIM),
+        );
+        ui.small(
+            egui::RichText::new(
+                "LED / AI voice / hardware filter & rotate need a proprietary \
+                 UVC extension/HID protocol and are not implemented.",
+            )
+            .color(TEXT_DIM),
+        );
+    }
+
+    fn panel_zoom(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Digital zoom");
         ui.horizontal(|ui| {
             if ui.button("Zoom Out −").clicked() {
                 self.digital_zoom = (self.digital_zoom / 1.25).max(1.0);
@@ -413,12 +570,19 @@ impl App {
         ui.add(
             egui::Slider::new(&mut self.digital_zoom, 1.0..=20.0)
                 .logarithmic(true)
-                .text("digital zoom ×"),
+                .suffix("×"),
         );
-        ui.small("Drag preview to pan when zoomed; mouse wheel zooms; double-click resets.");
+        ui.small(
+            egui::RichText::new(
+                "Drag preview to pan when zoomed; mouse wheel zooms; \
+                 double-click resets. Keys: + / −",
+            )
+            .color(TEXT_DIM),
+        );
         if let Some(z) = self.control(KnownCameraControl::Zoom).cloned() {
-            ui.separator();
-            self.control_widget(ui, &z, "Hardware zoom (UVC)");
+            ui.add_space(6.0);
+            section(ui, "Hardware zoom (UVC)");
+            self.control_widget(ui, &z, "Zoom");
             ui.horizontal(|ui| {
                 if ui.button("HW Zoom Out").clicked() {
                     self.send(Command::SetControl {
@@ -436,11 +600,19 @@ impl App {
                 }
             });
         } else if self.active_format.is_some() {
-            ui.small("This camera exposes no UVC hardware zoom; digital zoom above is the equivalent (as on most document cameras).");
+            ui.add_space(6.0);
+            ui.small(
+                egui::RichText::new(
+                    "This camera exposes no UVC hardware zoom; digital zoom \
+                     above is the equivalent (as on most document cameras).",
+                )
+                .color(TEXT_DIM),
+            );
         }
+    }
 
-        ui.separator();
-        ui.heading("Focus");
+    fn panel_focus(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Focus");
         if let Some(f) = self.control(KnownCameraControl::Focus).cloned() {
             self.control_widget(ui, &f, "Manual focus");
             ui.horizontal(|ui| {
@@ -458,70 +630,179 @@ impl App {
                         auto: Some(false),
                     });
                 }
-                if ui.button("Refocus (AF once)").clicked() {
-                    self.send(Command::Refocus);
+            });
+            if ui
+                .add_sized(
+                    [ui.available_width(), 34.0],
+                    egui::Button::new("Refocus (AF once)"),
+                )
+                .clicked()
+            {
+                self.send(Command::Refocus);
+            }
+            ui.small(
+                egui::RichText::new(
+                    "Keys: [ focus − · ] focus + · A toggle autofocus \
+                     (near/far direction is device-dependent)",
+                )
+                .color(TEXT_DIM),
+            );
+        } else if self.active_format.is_some() {
+            ui.small(
+                egui::RichText::new(
+                    "This camera exposes no UVC focus control (fixed-focus \
+                     or vendor-only). Use the camera's focus button if it \
+                     has one.",
+                )
+                .color(TEXT_DIM),
+            );
+        }
+    }
+
+    fn panel_image(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Image");
+        toggle_row(ui, &mut self.freeze, "Freeze", "F");
+        toggle_row(ui, &mut self.grid, "Gridlines", "G");
+        toggle_row(ui, &mut self.mirror_h, "Mirror horizontal", "M");
+        toggle_row(ui, &mut self.mirror_v, "Mirror vertical", "");
+        ui.horizontal(|ui| {
+            ui.label("Rotate");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button(format!("{}°  (R)", self.rotate_deg)).clicked() {
+                    self.rotate_deg = (self.rotate_deg + 90) % 360;
                 }
             });
-            ui.small("Keys: [ focus − · ] focus + · A toggle autofocus (near/far direction is device-dependent)");
-        } else if self.active_format.is_some() {
-            ui.small("This camera exposes no UVC focus control (fixed-focus or vendor-only). Use the camera's focus button if it has one.");
-        }
-
-        ui.separator();
-        ui.heading("Image");
-        ui.horizontal_wrapped(|ui| {
-            ui.toggle_value(&mut self.freeze, "Freeze (F)");
-            ui.toggle_value(&mut self.grid, "Gridlines (G)");
-            if ui.button(format!("Rotate {}° (R)", self.rotate_deg)).clicked() {
-                self.rotate_deg = (self.rotate_deg + 90) % 360;
-            }
-            ui.toggle_value(&mut self.mirror_h, "Mirror H (M)");
-            ui.toggle_value(&mut self.mirror_v, "Mirror V");
         });
+        ui.add_space(4.0);
+        ui.label("Filter");
         egui::ComboBox::from_id_salt("filter-picker")
             .selected_text(self.filter.label())
+            .width(ui.available_width())
             .show_ui(ui, |ui| {
                 for f in VideoFilter::ALL {
                     ui.selectable_value(&mut self.filter, f, f.label());
                 }
             });
-        if ui.button("Snapshot PNG (S)").clicked() {
+        ui.add_space(10.0);
+        if ui
+            .add_sized(
+                [ui.available_width(), 38.0],
+                egui::Button::new(
+                    egui::RichText::new("Snapshot PNG  (S)")
+                        .color(egui::Color32::WHITE)
+                        .strong(),
+                )
+                .fill(ACCENT),
+            )
+            .clicked()
+        {
             self.snapshot();
         }
+    }
 
+    fn panel_adjust(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Exposure / white balance / adjustment");
         let others: Vec<ControlState> = self
             .controls
             .iter()
             .filter(|c| !is_primary(c.kind))
             .cloned()
             .collect();
-        if !others.is_empty() {
-            ui.separator();
-            egui::CollapsingHeader::new("Exposure / white balance / adjustment")
-                .default_open(true)
-                .show(ui, |ui| {
-                    for state in &others {
-                        let label = state.name.clone();
-                        self.control_widget(ui, state, &label);
-                    }
-                });
+        if others.is_empty() {
+            ui.small(
+                egui::RichText::new(
+                    "This camera exposes no further UVC controls.",
+                )
+                .color(TEXT_DIM),
+            );
         }
-
-        ui.separator();
-        ui.small(format!("Control backend: {}", self.control_backend));
-        ui.small("LED / AI voice / hardware filter & rotate need a proprietary UVC extension/HID protocol and are not implemented.");
+        for state in &others {
+            let label = state.name.clone();
+            self.control_widget(ui, state, &label);
+            ui.add_space(4.0);
+        }
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui) {
-        let available = ui.available_size();
-        let Some(tex) = &self.texture else {
-            ui.centered_and_justified(|ui| {
-                ui.label(if self.cameras.is_empty() {
-                    "No camera found.\nPlug in a document camera (or any UVC camera), then Refresh cameras."
-                } else {
-                    "Opening camera…"
-                });
+    /// Label row (name left, Auto/Reset right) + full-width slider for
+    /// one hardware control. Dragging implies manual, matching the
+    /// original's Manual Focus behaviour.
+    fn control_widget(&self, ui: &mut egui::Ui, state: &ControlState, label: &str) {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Reset").clicked() {
+                    self.send(Command::SetControl {
+                        kind: state.kind,
+                        value: state.default,
+                        auto: Some(false),
+                    });
+                }
+                if let Some(auto) = state.auto {
+                    let mut checked = auto;
+                    if ui.checkbox(&mut checked, "Auto").changed() {
+                        self.send(Command::SetControl {
+                            kind: state.kind,
+                            value: state.value,
+                            auto: Some(checked),
+                        });
+                    }
+                }
             });
+        });
+        let mut value = state.value;
+        let slider = egui::Slider::new(&mut value, state.min..=state.max)
+            .step_by(state.step.max(1) as f64)
+            .show_value(true);
+        ui.spacing_mut().slider_width = ui.available_width() - 64.0;
+        if ui.add(slider).changed() {
+            self.send(Command::SetControl {
+                kind: state.kind,
+                value: state.clamp_value(value),
+                auto: Some(false),
+            });
+        }
+        if state.range_is_approx {
+            ui.small(
+                egui::RichText::new("range approximated (driver reported no min/max)")
+                    .color(TEXT_DIM),
+            );
+        }
+    }
+
+    // ---- preview canvas --------------------------------------------
+
+    fn preview(&mut self, ui: &mut egui::Ui) {
+        let canvas = ui.max_rect();
+        let painter = ui.painter_at(canvas);
+        painter.rect_filled(canvas, 0.0, CANVAS_BG);
+
+        let Some(tex) = &self.texture else {
+            // No-camera card, echoing the web version's message card.
+            let msg = if self.cameras.is_empty() {
+                "No camera found.\nPlug in a document camera (or any UVC camera), then Refresh cameras."
+            } else {
+                "Opening camera…"
+            };
+            let card_w = 560.0_f32.min(canvas.width() - 32.0);
+            let card = egui::Rect::from_center_size(
+                canvas.center(),
+                egui::vec2(card_w, 92.0),
+            );
+            painter.rect_filled(
+                card,
+                egui::Rounding::same(16.0),
+                egui::Color32::from_rgb(0xc9, 0xc9, 0xc9),
+            );
+            let galley = ui.fonts(|f| {
+                f.layout(
+                    msg.to_owned(),
+                    egui::FontId::proportional(15.5),
+                    egui::Color32::from_rgb(0x33, 0x33, 0x33),
+                    card_w - 40.0,
+                )
+            });
+            let pos = card.center() - galley.size() / 2.0;
+            painter.galley(pos, galley, egui::Color32::from_rgb(0x33, 0x33, 0x33));
             return;
         };
         let tex_id = tex.id();
@@ -535,15 +816,15 @@ impl App {
         } else {
             16.0 / 9.0
         };
-        let mut size = available;
+        let mut size = canvas.size();
         if size.x / size.y > aspect {
             size.x = size.y * aspect;
         } else {
             size.y = size.x / aspect;
         }
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::drag());
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, egui::Color32::BLACK);
+        let rect = egui::Rect::from_center_size(canvas.center(), size);
+        let response = ui.allocate_rect(canvas, egui::Sense::drag());
+        let painter = ui.painter_at(canvas);
         let (u0, v0, u1, v1) = zoom_uv(self.digital_zoom, self.pan_centre);
         painter.image(
             tex_id,
@@ -553,12 +834,21 @@ impl App {
         );
 
         if self.grid {
-            let stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(0, 255, 0, 160));
+            let stroke = egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgba_unmultiplied(0, 255, 0, 160),
+            );
             for i in 1..3 {
                 let x = rect.left() + rect.width() * i as f32 / 3.0;
                 let y = rect.top() + rect.height() * i as f32 / 3.0;
-                painter.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], stroke);
-                painter.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], stroke);
+                painter.line_segment(
+                    [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                    stroke,
+                );
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                    stroke,
+                );
             }
         }
 
@@ -567,16 +857,29 @@ impl App {
             let map_w = 140.0;
             let map_h = map_w / aspect;
             let map_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - map_w - 8.0, rect.bottom() - map_h - 8.0),
+                egui::pos2(rect.right() - map_w - 8.0, rect.bottom() - map_h - 56.0),
                 egui::vec2(map_w, map_h),
             );
-            painter.rect_filled(map_rect, 2.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 140));
-            painter.image(tex_id, map_rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::from_rgba_unmultiplied(255, 255, 255, 180));
+            painter.rect_filled(
+                map_rect,
+                egui::Rounding::same(4.0),
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 140),
+            );
+            painter.image(
+                tex_id,
+                map_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 180),
+            );
             let crop = egui::Rect::from_min_max(
                 egui::pos2(map_rect.left() + u0 * map_w, map_rect.top() + v0 * map_h),
                 egui::pos2(map_rect.left() + u1 * map_w, map_rect.top() + v1 * map_h),
             );
-            painter.rect_stroke(crop, 0.0, egui::Stroke::new(2.0_f32, egui::Color32::YELLOW));
+            painter.rect_stroke(
+                crop,
+                egui::Rounding::ZERO,
+                egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
+            );
         }
 
         if response.dragged() && self.digital_zoom > 1.01 {
@@ -598,20 +901,413 @@ impl App {
                     (self.digital_zoom * (scroll * 0.002).exp()).clamp(1.0, 20.0);
             }
         }
+
+        // Top-right badges: zoom level, and FROZEN when frozen.
+        let mut badge_right = canvas.right() - 12.0;
+        let zoom_text = format!("{:.2}×", self.digital_zoom);
+        badge_right = draw_badge(
+            ui,
+            &painter,
+            badge_right,
+            canvas.top() + 12.0,
+            &zoom_text,
+            egui::Color32::from_rgba_unmultiplied(0, 0, 0, 160),
+            egui::Color32::WHITE,
+        );
         if self.freeze {
-            painter.text(
-                rect.left_top() + egui::vec2(10.0, 10.0),
-                egui::Align2::LEFT_TOP,
+            draw_badge(
+                ui,
+                &painter,
+                badge_right - 8.0,
+                canvas.top() + 12.0,
                 "FROZEN",
-                egui::FontId::proportional(20.0),
-                egui::Color32::YELLOW,
+                egui::Color32::from_rgb(0xb0, 0x2a, 0x2a),
+                egui::Color32::WHITE,
+            );
+        }
+
+        // Shutter flash.
+        if let Some(until) = self.flash_until {
+            let now = std::time::Instant::now();
+            if now < until {
+                let remain = (until - now).as_secs_f32() / 0.2;
+                let alpha = (remain.clamp(0.0, 1.0) * 160.0) as u8;
+                painter.rect_filled(
+                    rect,
+                    egui::Rounding::ZERO,
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
+                );
+            } else {
+                self.flash_until = None;
+            }
+        }
+    }
+
+    /// Floating bottom toolbar over the preview: zoom controls,
+    /// refocus, freeze, and the primary snapshot action.
+    fn floating_toolbar(&mut self, ctx: &egui::Context) {
+        // Centre on the preview, not the window: shift right by half
+        // the rail (+ panel when open) width.
+        let shift = (RAIL_WIDTH + if self.panel.is_some() { PANEL_WIDTH } else { 0.0 }) / 2.0;
+        egui::Area::new(egui::Id::new("floating-toolbar"))
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(shift, -42.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::none()
+                    .fill(egui::Color32::from_rgba_unmultiplied(0x1e, 0x1e, 0x1e, 225))
+                    .stroke(egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+                    ))
+                    .rounding(egui::Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0));
+                frame.show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("−").on_hover_text("Zoom out").clicked() {
+                            self.digital_zoom = (self.digital_zoom / 1.25).max(1.0);
+                        }
+                        ui.spacing_mut().slider_width = 170.0;
+                        ui.add(
+                            egui::Slider::new(&mut self.digital_zoom, 1.0..=20.0)
+                                .logarithmic(true)
+                                .show_value(false),
+                        );
+                        ui.label(format!(
+                            "{:.0}%  ({:.2}×)",
+                            self.digital_zoom * 100.0,
+                            self.digital_zoom
+                        ));
+                        if ui.button("+").on_hover_text("Zoom in").clicked() {
+                            self.digital_zoom = (self.digital_zoom * 1.25).min(20.0);
+                        }
+                        if ui.button("1×").on_hover_text("Reset zoom").clicked() {
+                            self.digital_zoom = 1.0;
+                            self.pan_centre = (0.5, 0.5);
+                        }
+                        ui.separator();
+                        if ui
+                            .button("Refocus")
+                            .on_hover_text("Autofocus once")
+                            .clicked()
+                        {
+                            self.send(Command::Refocus);
+                        }
+                        let freeze_btn = egui::Button::new("Freeze")
+                            .fill(if self.freeze {
+                                ACCENT
+                            } else {
+                                egui::Color32::from_rgb(0x3d, 0x3d, 0x3d)
+                            });
+                        if ui.add(freeze_btn).clicked() {
+                            self.freeze = !self.freeze;
+                        }
+                        ui.separator();
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Snapshot")
+                                        .color(egui::Color32::WHITE)
+                                        .strong(),
+                                )
+                                .fill(ACCENT),
+                            )
+                            .on_hover_text("Save PNG (S)")
+                            .clicked()
+                        {
+                            self.snapshot();
+                        }
+                    });
+                });
+            });
+    }
+}
+
+/// Section heading inside the control panel.
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.label(
+        egui::RichText::new(title.to_uppercase())
+            .size(12.5)
+            .strong()
+            .color(TEXT_DIM),
+    );
+    ui.add_space(2.0);
+}
+
+/// Label left, pill switch right.
+fn toggle_row(ui: &mut egui::Ui, value: &mut bool, label: &str, key_hint: &str) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if !key_hint.is_empty() {
+            ui.small(egui::RichText::new(format!("({key_hint})")).color(TEXT_DIM));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(42.0, 22.0), egui::Sense::click());
+            if response.clicked() {
+                *value = !*value;
+            }
+            let painter = ui.painter_at(rect);
+            let track = if *value {
+                ACCENT
+            } else {
+                egui::Color32::from_rgb(0x4a, 0x4a, 0x4a)
+            };
+            painter.rect_filled(rect, egui::Rounding::same(11.0), track);
+            let knob_x = if *value {
+                rect.right() - 11.0
+            } else {
+                rect.left() + 11.0
+            };
+            painter.circle_filled(
+                egui::pos2(knob_x, rect.center().y),
+                8.0,
+                egui::Color32::WHITE,
+            );
+        });
+    });
+}
+
+/// One icon-rail button. Returns true when clicked.
+fn rail_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    tooltip: &str,
+    selected: bool,
+    accent: bool,
+) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(RAIL_WIDTH - 8.0, 52.0), egui::Sense::click());
+    let painter = ui.painter_at(rect);
+    if selected {
+        painter.rect_filled(
+            rect,
+            egui::Rounding::same(10.0),
+            egui::Color32::from_rgba_unmultiplied(0x5a, 0xa9, 0xe6, 46),
+        );
+        // Left indicator bar.
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() - 4.0, rect.top() + 10.0),
+            egui::vec2(3.0, rect.height() - 20.0),
+        );
+        painter.rect_filled(bar, egui::Rounding::same(2.0), ACCENT);
+    } else if response.hovered() {
+        painter.rect_filled(
+            rect,
+            egui::Rounding::same(10.0),
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+        );
+    }
+    let color = if accent {
+        ACCENT
+    } else if selected || response.hovered() {
+        egui::Color32::WHITE
+    } else {
+        ICON_IDLE
+    };
+    let icon_rect =
+        egui::Rect::from_center_size(rect.center(), egui::vec2(28.0, 28.0));
+    draw_icon(&painter, icon_rect, icon, color);
+    response.on_hover_text(tooltip).clicked()
+}
+
+/// Hand-drawn line icons (egui's default font has no emoji, so glyphs
+/// would render as tofu). All shapes fit inside `rect`.
+fn draw_icon(painter: &egui::Painter, rect: egui::Rect, icon: Icon, color: egui::Color32) {
+    let c = rect.center();
+    let s = egui::Stroke::new(1.8_f32, color);
+    match icon {
+        Icon::Camera => {
+            let body = egui::Rect::from_center_size(c + egui::vec2(0.0, 2.0), egui::vec2(26.0, 18.0));
+            painter.rect_stroke(body, egui::Rounding::same(4.0), s);
+            // Viewfinder bump.
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 5.0, body.top()),
+                    egui::pos2(c.x - 3.0, body.top() - 4.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 3.0, body.top() - 4.0),
+                    egui::pos2(c.x + 3.0, body.top() - 4.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 3.0, body.top() - 4.0),
+                    egui::pos2(c.x + 5.0, body.top()),
+                ],
+                s,
+            );
+            painter.circle_stroke(c + egui::vec2(0.0, 2.0), 5.5, s);
+            painter.circle_filled(c + egui::vec2(0.0, 2.0), 1.8, color);
+        }
+        Icon::Zoom => {
+            let lens = c + egui::vec2(-3.0, -3.0);
+            painter.circle_stroke(lens, 8.5, s);
+            painter.line_segment(
+                [lens + egui::vec2(6.0, 6.0), c + egui::vec2(11.0, 11.0)],
+                egui::Stroke::new(2.4_f32, color),
+            );
+            painter.line_segment(
+                [lens + egui::vec2(-4.0, 0.0), lens + egui::vec2(4.0, 0.0)],
+                s,
+            );
+            painter.line_segment(
+                [lens + egui::vec2(0.0, -4.0), lens + egui::vec2(0.0, 4.0)],
+                s,
+            );
+        }
+        Icon::Focus => {
+            // Corner brackets + centre dot.
+            let r = 11.0;
+            let l = 7.0;
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let corner = c + egui::vec2(sx * r, sy * r);
+                painter.line_segment([corner, corner - egui::vec2(sx * l, 0.0)], s);
+                painter.line_segment([corner, corner - egui::vec2(0.0, sy * l)], s);
+            }
+            painter.circle_filled(c, 2.2, color);
+        }
+        Icon::Rotate => {
+            // Clockwise arc (polyline approximation) with an arrowhead and a
+            // small centre square — drawn from scratch, generic rotate glyph.
+            // Screen coords (y down): angle grows clockwise. Arc starts at
+            // lower-left (140°), sweeps over the left and top, ends at
+            // upper-right (340°) where the arrowhead points down-right.
+            // Bolder stroke than the other icons: at 1.8 the arc reads as
+            // broken/faint at rail size (David's screenshot, 2026-12-23).
+            let s = egui::Stroke::new(2.8_f32, color);
+            let r = 11.5;
+            let start = 2.44_f32; // 140 degrees
+            let sweep = 3.11_f32; // 178 degrees, ends at 318 degrees
+            let steps = 32;
+            let mut prev = c + egui::vec2(start.cos() * r, start.sin() * r);
+            for i in 1..=steps {
+                let a = start + sweep * i as f32 / steps as f32;
+                let p = c + egui::vec2(a.cos() * r, a.sin() * r);
+                painter.line_segment([prev, p], s);
+                prev = p;
+            }
+            // Filled triangular arrowhead beyond the arc end. Stroked
+            // wings overlapped the arc into a blob (David, 2026-12-23);
+            // a solid triangle past the arc end stays clean.
+            let end = start + sweep;
+            let base = c + egui::vec2(end.cos() * r, end.sin() * r);
+            let tangent = egui::vec2(-end.sin(), end.cos());
+            let normal = egui::vec2(end.cos(), end.sin());
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    base + tangent * 5.5,
+                    base + normal * 3.4,
+                    base - normal * 3.4,
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+            painter.rect_filled(
+                egui::Rect::from_center_size(c, egui::vec2(7.0, 7.0)),
+                1.0,
+                color,
+            );
+        }
+        Icon::Image => {
+            let frame =
+                egui::Rect::from_center_size(c, egui::vec2(26.0, 20.0));
+            painter.rect_stroke(frame, egui::Rounding::same(3.0), s);
+            painter.circle_stroke(c + egui::vec2(6.0, -4.0), 2.6, s);
+            // Mountain ridge.
+            let base = frame.bottom() - 2.0;
+            painter.line_segment(
+                [
+                    egui::pos2(frame.left() + 2.0, base),
+                    egui::pos2(c.x - 3.0, c.y + 1.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x - 3.0, c.y + 1.0),
+                    egui::pos2(c.x + 2.0, c.y + 5.0),
+                ],
+                s,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(c.x + 2.0, c.y + 5.0),
+                    egui::pos2(frame.right() - 2.0, base),
+                ],
+                s,
+            );
+        }
+        Icon::Adjust => {
+            // Three slider tracks with knobs.
+            for (i, knob_x) in [4.0_f32, -5.0, 1.0].iter().enumerate() {
+                let y = c.y - 8.0 + i as f32 * 8.0;
+                painter.line_segment(
+                    [egui::pos2(c.x - 11.0, y), egui::pos2(c.x + 11.0, y)],
+                    s,
+                );
+                painter.circle_filled(egui::pos2(c.x + knob_x, y), 3.2, color);
+            }
+        }
+        Icon::Snapshot => {
+            // Shutter button: accent disc with a white ring.
+            painter.circle_filled(c, 12.0, ACCENT);
+            painter.circle_stroke(
+                c,
+                7.5,
+                egui::Stroke::new(2.0_f32, egui::Color32::WHITE),
+            );
+            painter.circle_filled(c, 2.4, egui::Color32::WHITE);
+        }
+        Icon::Settings => {
+            // Gear: ring + eight spokes + hub.
+            painter.circle_stroke(c, 6.5, s);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = egui::vec2(a.cos(), a.sin());
+                painter.line_segment([c + dir * 8.5, c + dir * 12.0], s);
+            }
+            painter.circle_filled(c, 2.2, color);
+        }
+        Icon::About => {
+            painter.circle_stroke(c, 11.0, s);
+            painter.circle_filled(c + egui::vec2(0.0, -5.0), 1.9, color);
+            painter.line_segment(
+                [c + egui::vec2(0.0, -1.0), c + egui::vec2(0.0, 6.5)],
+                egui::Stroke::new(2.2_f32, color),
             );
         }
     }
 }
 
+/// Pill badge whose right edge is at `right`; returns its left edge.
+fn draw_badge(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    right: f32,
+    top: f32,
+    text: &str,
+    fill: egui::Color32,
+    fg: egui::Color32,
+) -> f32 {
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(text.to_owned(), egui::FontId::proportional(13.5), fg)
+    });
+    let size = galley.size() + egui::vec2(18.0, 8.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, top), size);
+    painter.rect_filled(rect, egui::Rounding::same(11.0), fill);
+    let pos = rect.center() - galley.size() / 2.0;
+    painter.galley(pos, galley, fg);
+    rect.left()
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.apply_style(ctx);
         self.drain_events(ctx);
         self.handle_keys(ctx);
 
@@ -628,66 +1324,52 @@ impl eframe::App for App {
             self.send(Command::RefreshControls);
         }
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Settings…").clicked() {
-                        self.settings_draft_dir = self.settings.snapshot_dir.clone();
-                        self.settings_draft_auto_refresh =
-                            self.settings.auto_refresh_controls;
-                        self.show_settings = true;
-                        ui.close_menu();
+        // Status bar first so the rail/panel/canvas sit above it.
+        let status_frame = egui::Frame::none()
+            .fill(egui::Color32::from_rgb(0x24, 0x24, 0x24))
+            .inner_margin(egui::Margin::symmetric(10.0, 5.0));
+        egui::TopBottomPanel::bottom("status")
+            .frame(status_frame)
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&self.status);
+                    if self.frame_size.0 > 0 {
+                        ui.separator();
+                        ui.label(format!(
+                            "{}×{} · {:.1} fps · zoom {:.2}×",
+                            self.frame_size.0, self.frame_size.1, self.fps, self.digital_zoom
+                        ));
                     }
-                    if ui.button("About").clicked() {
-                        self.show_about = true;
-                        ui.close_menu();
+                    if let Some(f) = self.control(KnownCameraControl::Focus) {
+                        ui.separator();
+                        ui.label(format!(
+                            "focus {} ({})",
+                            f.value,
+                            match f.auto {
+                                Some(true) => "AF",
+                                Some(false) => "manual",
+                                None => "auto flag n/a",
+                            }
+                        ));
                     }
                 });
-            });
-        });
-
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&self.status);
-                if self.frame_size.0 > 0 {
-                    ui.separator();
-                    ui.label(format!(
-                        "{}×{} · {:.1} fps · zoom {:.2}×",
-                        self.frame_size.0, self.frame_size.1, self.fps, self.digital_zoom
-                    ));
-                }
-                ui.separator();
-                if ui.button("About").clicked() {
-                    self.show_about = true;
-                }
-                if let Some(f) = self.control(KnownCameraControl::Focus) {
-                    ui.separator();
-                    ui.label(format!(
-                        "focus {} ({})",
-                        f.value,
-                        match f.auto {
-                            Some(true) => "AF",
-                            Some(false) => "manual",
-                            None => "auto flag n/a",
-                        }
-                    ));
+                if let Some(err) = &self.error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
                 }
             });
-            if let Some(err) = &self.error {
-                ui.colored_label(egui::Color32::LIGHT_RED, err);
-            }
-        });
 
-        egui::SidePanel::left("controls")
-            .resizable(true)
-            .default_width(330.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.side_panel(ui));
-            });
+        self.rail(ctx);
+        self.control_panel(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.centered_and_justified(|ui| self.preview(ui));
-        });
+        let canvas_frame = egui::Frame::none()
+            .fill(CANVAS_BG)
+            .inner_margin(egui::Margin::ZERO);
+        egui::CentralPanel::default()
+            .frame(canvas_frame)
+            .show(ctx, |ui| self.preview(ui));
+
+        self.floating_toolbar(ctx);
 
         if self.show_settings {
             let mut open = true;

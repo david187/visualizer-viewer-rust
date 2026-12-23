@@ -5,6 +5,16 @@ v0.0.1 · By David Chiu
 以 Rust 實作的輕量 document camera 檢視器：選取攝像頭、即時預覽、
 zoom in/out 與 focus 控制，作為原廠大型桌面軟件的輕量替代。
 
+## 介面
+
+深色主題，參考原廠 web 版佈局：左邊窄 icon rail（Camera / Zoom /
+Focus / Image / Adjust，Snapshot 快門掣，底部 Settings / About），
+旁邊可開合控制面板（再撳同一 icon 收起，預覽全屏），純黑預覽畫布
+影像置中，底部浮動工具列（zoom 滑桿連百分比、Refocus、Freeze、
+Snapshot），右上角浮動顯示 zoom 倍數同 FROZEN 狀態，snapshot 時
+有閃白回饋。icon 全部以 egui Painter 手繪線條圖示（預設字體冇
+emoji），hover 有 tooltip。
+
 ## 已實作
 
 - **選取攝像頭**：列舉所有 UVC 相機，指定 USB vendor id
@@ -30,7 +40,7 @@ zoom in/out 與 focus 控制，作為原廠大型桌面軟件的輕量替代。
   9 種 video filter。
 - **Snapshot**：存 PNG，預設到 `文件/visualizer_viewer`
   （`Documents/visualizer_viewer`），含當下 zoom 裁切/rotate/mirror/filter。
-- **Settings**：頂部 menu bar → File → Settings… 彈窗設定 snapshot 資料夾
+- **Settings**：左邊 icon rail 底部齒輪 → 彈窗設定 snapshot 資料夾
   與 control 自動刷新；設定存 `Documents/visualizer_viewer/settings.json`。
 - **macOS 硬件 control**：經 IOKit `IOUSBDeviceInterface300::DeviceRequest`
   發標準 UVC class request（focus/zoom/exposure/WB/brightness 等），
@@ -41,7 +51,7 @@ zoom in/out 與 focus 控制，作為原廠大型桌面軟件的輕量替代。
   會反映返 UI；可在 Settings 關閉。
 - **Hotkeys**：`+`/`-` 數位 zoom、`[`/`]` 手動 focus −/+、`A` AF 開關、
   `F` freeze、`G` grid、`R` rotate、`M` mirror、`S` snapshot。
-- **About**：狀態列 About 按鈕顯示產品名稱、版本與作者。
+- **About**：左邊 icon rail 底部 ⓘ 按鈕顯示產品名稱、版本與作者。
 - **CLI**：`--list-cameras` 列出相機；`--camera <index|名稱片段>` 指定啟動相機。
 
 ## 未實作（及原因）

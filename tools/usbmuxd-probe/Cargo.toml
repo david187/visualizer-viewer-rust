@@ -1,0 +1,11 @@
+[package]
+name = "usbmuxd-probe"
+version = "0.1.0"
+edition = "2021"
+license = "PolyForm-Noncommercial-1.0.0"
+description = "Probe tool: list USB iOS devices via usbmuxd and connect to an app port"
+
+# Zero external dependencies on purpose: the usbmuxd plist protocol is
+# small enough to hand-roll, and this crate is the seed of the desktop
+# client that will live inside visualizer-viewer-rust.
+[dependencies]

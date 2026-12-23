@@ -144,7 +144,7 @@ fn encode(value: i64, len: usize) -> Vec<u8> {
 
 #[cfg(target_os = "macos")]
 mod ffi {
-    #![allow(non_snake_case)]
+    #![allow(non_snake_case, non_camel_case_types)]
     use std::ffi::{c_char, c_void};
 
     pub type IOReturn = i32;
@@ -154,7 +154,6 @@ mod ffi {
     pub type CFTypeRef = *const c_void;
     pub type CFDictionaryRef = *const c_void;
     pub type CFMutableDictionaryRef = *mut c_void;
-    pub type CFStringRef = *const c_void;
     pub type CFUUIDRef = *const c_void;
 
     #[repr(C)]
@@ -242,7 +241,6 @@ mod ffi {
             b8: u8, b9: u8, b10: u8, b11: u8, b12: u8, b13: u8, b14: u8, b15: u8,
         ) -> CFUUIDRef;
         pub fn CFUUIDGetUUIDBytes(uuid: CFUUIDRef) -> CFUUIDBytes;
-        pub fn CFRelease(cf: CFTypeRef);
     }
 
     pub fn uuid(bytes: [u8; 16]) -> CFUUIDRef {
@@ -278,6 +276,8 @@ pub struct UvcMacosControls {
     dev: *mut *mut ffi::IOUSBDeviceVTbl,
     entities: UvcEntities,
     pub vendor_id: u16,
+    /// Kept for device identification in diagnostics.
+    #[allow(dead_code)]
     pub product_id: u16,
 }
 
@@ -306,7 +306,6 @@ impl UvcMacosControls {
     pub fn open() -> Result<Self, String> {
         use ffi::*;
         use std::ffi::CString;
-        use std::ptr;
 
         unsafe {
             let class = CString::new("IOUSBDevice").unwrap();

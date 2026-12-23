@@ -1,0 +1,33 @@
+# XcodeGen spec — run `xcodegen generate` in this directory to create
+# VisualizerCam.xcodeproj, or create the project manually in Xcode and
+# add the VisualizerCam/ sources.
+# NOTE: bundle id is a placeholder; change to one under David's team.
+name: VisualizerCam
+options:
+  bundleIdPrefix: com.davidchiu
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  VisualizerCam:
+    type: application
+    platform: iOS
+    sources:
+      - VisualizerCam
+    info:
+      path: VisualizerCam/Info.plist
+      properties:
+        CFBundleDisplayName: VisualizerCam
+        NSCameraUsageDescription: "Streams the camera to your computer over USB for use as a document camera."
+        UILaunchStoryboardName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.davidchiu.visualizercam
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2" # iPhone + iPad
+        # DEVELOPMENT_TEAM: set in Xcode Signing & Capabilities (paid account)
