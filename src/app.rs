@@ -1684,10 +1684,10 @@ impl eframe::App for App {
 
         if self.panel == Some(Panel::Annotate) {
             egui::Window::new("Annotate")
-                .title_bar(false)
                 .resizable(false)
                 .collapsible(false)
-                .fixed_pos(egui::pos2(RAIL_WIDTH + 12.0, 12.0))
+                .movable(true)
+                .default_pos(egui::pos2(RAIL_WIDTH + 12.0, 12.0))
                 .fixed_size(egui::vec2(240.0, 0.0))
                 .frame(
                     egui::Frame::none()

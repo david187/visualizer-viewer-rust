@@ -5,7 +5,7 @@ use crate::controls::{is_preferred_camera, pick_default_format, ControlState};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{
     ApiBackend, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter, KnownCameraControl,
-    RequestedFormat, RequestedFormatType,
+    RequestedFormat, RequestedFormatType, Resolution,
 };
 use nokhwa::Camera;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -202,7 +202,11 @@ fn open_session(
 ) -> Option<Session> {
     let requested = match format {
         Some(f) => RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(f)),
-        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
+        // Ask for ~1080p up front: driver default is often 640x480,
+        // and switching after open is unreliable on some backends.
+        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::HighestResolution(
+            Resolution::new(1920, 1080),
+        )),
     };
     let mut camera = match Camera::new(index.clone(), requested) {
         Ok(c) => c,
@@ -221,6 +225,17 @@ fn open_session(
     });
     formats.dedup();
 
+    let _ = events.send(Event::Info(format!(
+        "formats offered: {} (top: {}); active after open: {}",
+        formats.len(),
+        formats
+            .iter()
+            .take(5)
+            .map(|f| f.to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
+        camera.camera_format()
+    )));
     if format.is_none() {
         if let Some(picked) = pick_default_format(&formats) {
             if let Err(e) = camera.set_camera_requset(RequestedFormat::new::<RgbFormat>(
