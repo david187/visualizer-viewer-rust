@@ -5,6 +5,7 @@
 //!   visualizer-viewer-rust --list-cameras
 
 mod annotate;
+mod logo;
 mod app;
 mod h264;
 mod camera_thread;
@@ -127,11 +128,15 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([900.0, 600.0])
+        .with_title("Visualizer Viewer");
+    if let Some(icon) = logo::icon_data() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 600.0])
-            .with_title("Visualizer Viewer"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
