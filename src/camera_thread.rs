@@ -4,8 +4,9 @@
 use crate::controls::{is_preferred_camera, pick_default_format, ControlState};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{
-    ApiBackend, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter, KnownCameraControl,
-    RequestedFormat, RequestedFormatType,
+    ApiBackend, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter, FrameFormat,
+    KnownCameraControl,
+    RequestedFormat, RequestedFormatType, Resolution,
 };
 use nokhwa::Camera;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -200,18 +201,49 @@ fn open_session(
     format: Option<CameraFormat>,
     events: &SyncSender<Event>,
 ) -> Option<Session> {
-    let requested = match format {
-        Some(f) => RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(f)),
-        // NOTE: HighestResolution/Closest requests panic inside
-        // nokhwa's macOS backend (NSException in set_all, seen
-        // 2026-12-23 on Mac Studio). Open with driver default, then
-        // set_camera_requset(Exact(picked)) below.
-        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
+    // NOTE: HighestResolution/Closest requests panic inside nokhwa's
+    // macOS backend (NSException in set_all, seen 2026-12-23), and
+    // compatible_camera_formats() is empty there, so the driver
+    // default (640x480) stuck. Try Exact formats manually instead.
+    let attempts: Vec<RequestedFormatType> = match format {
+        Some(f) => vec![RequestedFormatType::Exact(f)],
+        None => vec![
+            RequestedFormatType::Exact(CameraFormat::new(
+                Resolution::new(1920, 1080),
+                FrameFormat::MJPEG,
+                30,
+            )),
+            RequestedFormatType::Exact(CameraFormat::new(
+                Resolution::new(1920, 1080),
+                FrameFormat::MJPEG,
+                15,
+            )),
+            RequestedFormatType::Exact(CameraFormat::new(
+                Resolution::new(1280, 720),
+                FrameFormat::MJPEG,
+                30,
+            )),
+            RequestedFormatType::None,
+        ],
     };
-    let mut camera = match Camera::new(index.clone(), requested) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = events.send(Event::Error(format!("open {name}: {e}")));
+    let mut camera = None;
+    let mut last_err = String::new();
+    for attempt in attempts {
+        match Camera::new(
+            index.clone(),
+            RequestedFormat::new::<RgbFormat>(attempt),
+        ) {
+            Ok(c) => {
+                camera = Some(c);
+                break;
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    let mut camera = match camera {
+        Some(c) => c,
+        None => {
+            let _ = events.send(Event::Error(format!("open {name}: {last_err}")));
             return None;
         }
     };
