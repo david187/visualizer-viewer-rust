@@ -8,7 +8,7 @@ zoom in/out 與 focus 控制，作為原廠大型桌面軟件的輕量替代。
 ## 介面
 
 深色主題，參考原廠 web 版佈局：左邊窄 icon rail（Camera / Zoom /
-Focus / Image / Adjust，Snapshot 快門掣，底部 Settings / About），
+Focus / Rotate / Image / Adjust，Snapshot 快門掣，底部 Settings / About），
 旁邊可開合控制面板（再撳同一 icon 收起，預覽全屏），純黑預覽畫布
 影像置中，底部浮動工具列（zoom 滑桿連百分比、Refocus、Freeze、
 Snapshot），右上角浮動顯示 zoom 倍數同 FROZEN 狀態，snapshot 時
@@ -40,6 +40,11 @@ emoji），hover 有 tooltip。
   9 種 video filter。
 - **Snapshot**：存 PNG，預設到 `文件/visualizer_viewer`
   （`Documents/visualizer_viewer`），含當下 zoom 裁切/rotate/mirror/filter。
+- **LAN 實時串流（opt-in）**：`--stream [port]`（預設 8080）開 MJPEG over HTTP，
+  VLC「開啟網路串流」入 `http://<主機IP>:8080/stream.mjpg` 即睇，瀏覽器開同一
+  URL 都得；`/snapshot.jpg` 攞單張。單一 encoder thread 每秒最多 encode 20 幀入
+  共享 cache，所有觀眾共用同一份 bytes——觀眾人數唔增加 encode 成本。無認證，
+  LAN 內知地址就睇到，唔好喺唔信任網絡開。
 - **Settings**：左邊 icon rail 底部齒輪 → 彈窗設定 snapshot 資料夾
   與 control 自動刷新；設定存 `Documents/visualizer_viewer/settings.json`。
 - **macOS 硬件 control**：經 IOKit `IOUSBDeviceInterface300::DeviceRequest`

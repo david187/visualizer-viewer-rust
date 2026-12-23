@@ -1,13 +1,14 @@
 //! Visualizer Viewer — document camera viewer in Rust.
 //!
 //! Usage:
-//!   visualizer-viewer-rust [--camera <index|name-substring>]
+//!   visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]
 //!   visualizer-viewer-rust --list-cameras
 
 mod app;
 mod camera_thread;
 mod controls;
 mod settings;
+mod stream;
 mod uvc_macos;
 #[cfg(windows)]
 mod dshow;
@@ -20,7 +21,9 @@ fn print_help() {
         "visualizer-viewer-rust — camera select / preview / digital zoom / UVC focus+zoom\n\
          \n\
          USAGE:\n\
-         \x20 visualizer-viewer-rust [--camera <index|name-substring>]\n\
+         \x20 visualizer-viewer-rust [--camera <index|name-substring>] [--stream [port]]\n\
+         \x20     --stream publishes MJPEG over HTTP for VLC (default port 8080):\n\
+         \x20     http://<this-host>:<port>/stream.mjpg  (LAN only, no auth)\n\
          \x20 visualizer-viewer-rust --list-cameras\n\
          \n\
          KEYS: +/- digital zoom · drag pan · wheel zoom · [ ] manual focus ·\n\
@@ -61,6 +64,7 @@ fn list_cameras() -> i32 {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut initial_camera: Option<String> = None;
+    let mut stream_port: Option<u16> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -77,6 +81,16 @@ fn main() -> eframe::Result<()> {
                 if initial_camera.is_none() {
                     eprintln!("--camera needs an index or name substring");
                     std::process::exit(2);
+                }
+            }
+            "--stream" => {
+                // Optional port: consume next arg only if it is a number.
+                match args.get(i + 1).and_then(|a| a.parse::<u16>().ok()) {
+                    Some(p) => {
+                        stream_port = Some(p);
+                        i += 1;
+                    }
+                    None => stream_port = Some(8080),
                 }
             }
             other => {
@@ -97,6 +111,20 @@ fn main() -> eframe::Result<()> {
         .spawn(move || camera_thread::run(cmd_rx, event_tx))
         .expect("spawn camera thread");
 
+    let shared_frame = stream::new_shared();
+    let mut stream_note = String::new();
+    if let Some(port) = stream_port {
+        match stream::start(port, std::sync::Arc::clone(&shared_frame)) {
+            Ok(()) => {
+                stream_note = format!(
+                    "LAN stream on http://<this-host>:{port}/stream.mjpg (VLC: Open Network Stream; no auth)"
+                );
+                println!("{stream_note}");
+            }
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -108,7 +136,7 @@ fn main() -> eframe::Result<()> {
         "visualizer-viewer-rust",
         options,
         Box::new(move |_cc| {
-            Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera)))
+            Ok(Box::new(app::App::new(cmd_tx, event_rx, initial_camera, shared_frame, stream_note)))
         }),
     )
 }

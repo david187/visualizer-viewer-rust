@@ -80,6 +80,8 @@ pub struct App {
     panel: Option<Panel>,
     style_applied: bool,
     flash_until: Option<std::time::Instant>,
+    stream_frame: crate::stream::SharedFrame,
+    stream_seq: u64,
 }
 
 impl App {
@@ -87,6 +89,8 @@ impl App {
         commands: Sender<Command>,
         events: Receiver<Event>,
         initial_camera: Option<String>,
+        stream_frame: crate::stream::SharedFrame,
+        stream_note: String,
     ) -> Self {
         Self {
             commands,
@@ -111,7 +115,11 @@ impl App {
             mirror_h: false,
             mirror_v: false,
             filter: VideoFilter::None,
-            status: "enumerating cameras…".into(),
+            status: if stream_note.is_empty() {
+                "enumerating cameras…".into()
+            } else {
+                stream_note
+            },
             error: None,
             show_about: false,
             settings: Settings::load(),
@@ -122,6 +130,8 @@ impl App {
             panel: Some(Panel::Camera),
             style_applied: false,
             flash_until: None,
+            stream_frame,
+            stream_seq: 0,
         }
     }
 
@@ -211,6 +221,20 @@ impl App {
                             self.mirror_h,
                             self.mirror_v,
                         );
+                        // Publish the same processed view to LAN stream clients.
+                        {
+                            let (srgb, sw, sh) =
+                                crop_zoom(&rgb, w, h, self.digital_zoom, self.pan_centre);
+                            self.stream_seq += 1;
+                            if let Ok(mut slot) = self.stream_frame.lock() {
+                                *slot = Some(std::sync::Arc::new((
+                                    srgb,
+                                    sw,
+                                    sh,
+                                    self.stream_seq,
+                                )));
+                            }
+                        }
                         let image = egui::ColorImage::from_rgb([w as usize, h as usize], &rgb);
                         match &mut self.texture {
                             Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
