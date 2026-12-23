@@ -5,7 +5,7 @@ use crate::controls::{is_preferred_camera, pick_default_format, ControlState};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{
     ApiBackend, CameraFormat, CameraIndex, CameraInfo, ControlValueSetter, KnownCameraControl,
-    RequestedFormat, RequestedFormatType, Resolution,
+    RequestedFormat, RequestedFormatType,
 };
 use nokhwa::Camera;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -202,11 +202,11 @@ fn open_session(
 ) -> Option<Session> {
     let requested = match format {
         Some(f) => RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(f)),
-        // Ask for ~1080p up front: driver default is often 640x480,
-        // and switching after open is unreliable on some backends.
-        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::HighestResolution(
-            Resolution::new(1920, 1080),
-        )),
+        // NOTE: HighestResolution/Closest requests panic inside
+        // nokhwa's macOS backend (NSException in set_all, seen
+        // 2026-12-23 on Mac Studio). Open with driver default, then
+        // set_camera_requset(Exact(picked)) below.
+        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
     };
     let mut camera = match Camera::new(index.clone(), requested) {
         Ok(c) => c,
