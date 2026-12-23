@@ -201,53 +201,21 @@ fn open_session(
     format: Option<CameraFormat>,
     events: &SyncSender<Event>,
 ) -> Option<Session> {
-    // NOTE: HighestResolution/Closest requests panic inside nokhwa's
-    // macOS backend (NSException in set_all, seen 2026-12-23), and
-    // compatible_camera_formats() is empty there, so the driver
-    // default (640x480) stuck. Try Exact formats manually instead.
-    let attempts: Vec<RequestedFormatType> = match format {
-        Some(f) => vec![RequestedFormatType::Exact(f)],
-        None => vec![
-            RequestedFormatType::Exact(CameraFormat::new(
-                Resolution::new(1920, 1080),
-                FrameFormat::MJPEG,
-                30,
-            )),
-            RequestedFormatType::Exact(CameraFormat::new(
-                Resolution::new(1920, 1080),
-                FrameFormat::MJPEG,
-                15,
-            )),
-            RequestedFormatType::Exact(CameraFormat::new(
-                Resolution::new(1280, 720),
-                FrameFormat::MJPEG,
-                30,
-            )),
-            RequestedFormatType::None,
-        ],
+    // NOTE: any format request panics inside nokhwa's macOS backend
+    // (NSException in set_all KVC, seen 2026-12-23 twice), and its
+    // compatible list is empty. macOS capture needs own AVFoundation
+    // backend; until then driver default (640x480) on macOS.
+    let requested = match format {
+        Some(f) => RequestedFormat::new::<RgbFormat>(RequestedFormatType::Exact(f)),
+        None => RequestedFormat::new::<RgbFormat>(RequestedFormatType::None),
     };
-    let mut camera = None;
-    let mut last_err = String::new();
-    for attempt in attempts {
-        match Camera::new(
-            index.clone(),
-            RequestedFormat::new::<RgbFormat>(attempt),
-        ) {
-            Ok(c) => {
-                camera = Some(c);
-                break;
-            }
-            Err(e) => last_err = e.to_string(),
-        }
-    }
-    let mut camera = match camera {
-        Some(c) => c,
-        None => {
-            let _ = events.send(Event::Error(format!("open {name}: {last_err}")));
+    let mut camera = match Camera::new(index.clone(), requested) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = events.send(Event::Error(format!("open {name}: {e}")));
             return None;
         }
     };
-
     let mut formats = camera.compatible_camera_formats().unwrap_or_default();
     formats.sort_by(|a, b| {
         b.resolution()
