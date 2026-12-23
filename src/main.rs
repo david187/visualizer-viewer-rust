@@ -7,6 +7,7 @@
 mod app;
 mod camera_thread;
 mod controls;
+mod settings;
 #[cfg(windows)]
 mod dshow;
 mod transform;

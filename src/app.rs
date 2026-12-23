@@ -3,6 +3,7 @@
 
 use crate::camera_thread::{Command, Event};
 use crate::controls::{is_preferred_camera, is_primary, ControlState};
+use crate::settings::Settings;
 use crate::transform::{apply_filter, crop_zoom, rotate_mirror, zoom_uv, VideoFilter};
 use eframe::egui;
 use nokhwa::utils::{CameraFormat, CameraInfo, KnownCameraControl};
@@ -36,6 +37,11 @@ pub struct App {
     status: String,
     error: Option<String>,
     show_about: bool,
+    settings: Settings,
+    show_settings: bool,
+    settings_draft_dir: String,
+    settings_draft_auto_refresh: bool,
+    last_control_poll: std::time::Instant,
 }
 
 impl App {
@@ -70,6 +76,11 @@ impl App {
             status: "enumerating cameras…".into(),
             error: None,
             show_about: false,
+            settings: Settings::load(),
+            show_settings: false,
+            settings_draft_dir: String::new(),
+            settings_draft_auto_refresh: true,
+            last_control_poll: std::time::Instant::now(),
         }
     }
 
@@ -195,9 +206,9 @@ impl App {
         apply_filter(&mut rgb, self.filter);
         let (rgb, w, h) = rotate_mirror(&rgb, *w, *h, self.rotate_deg, self.mirror_h, self.mirror_v);
         let (rgb, w, h) = crop_zoom(&rgb, w, h, self.digital_zoom, self.pan_centre);
-        let dir = std::path::Path::new("snapshots");
+        let dir = std::path::Path::new(&self.settings.snapshot_dir);
         if let Err(e) = std::fs::create_dir_all(dir) {
-            self.error = Some(format!("create snapshots/: {e}"));
+            self.error = Some(format!("create {}: {e}", dir.display()));
             return;
         }
         let stamp = std::time::SystemTime::now()
@@ -604,6 +615,37 @@ impl eframe::App for App {
         self.drain_events(ctx);
         self.handle_keys(ctx);
 
+        // Parameter-change callback equivalent: standard UVC/DirectShow
+        // has no push notification, so poll control values once a second
+        // (skipping while the user is dragging a slider) and let device
+        // buttons / external changes reflect in the UI.
+        if self.settings.auto_refresh_controls
+            && self.selected_camera.is_some()
+            && self.last_control_poll.elapsed() >= std::time::Duration::from_secs(1)
+            && !ctx.input(|i| i.pointer.any_down())
+        {
+            self.last_control_poll = std::time::Instant::now();
+            self.send(Command::RefreshControls);
+        }
+
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if ui.button("Settings…").clicked() {
+                        self.settings_draft_dir = self.settings.snapshot_dir.clone();
+                        self.settings_draft_auto_refresh =
+                            self.settings.auto_refresh_controls;
+                        self.show_settings = true;
+                        ui.close_menu();
+                    }
+                    if ui.button("About").clicked() {
+                        self.show_about = true;
+                        ui.close_menu();
+                    }
+                });
+            });
+        });
+
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(&self.status);
@@ -646,6 +688,56 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.centered_and_justified(|ui| self.preview(ui));
         });
+
+        if self.show_settings {
+            let mut open = true;
+            egui::Window::new("Settings")
+                .open(&mut open)
+                .resizable(false)
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label("Snapshot folder:");
+                    ui.text_edit_singleline(&mut self.settings_draft_dir);
+                    if ui.button("Reset to default (Documents/visualizer_viewer)").clicked() {
+                        self.settings_draft_dir = crate::settings::default_snapshot_dir()
+                            .to_string_lossy()
+                            .into_owned();
+                    }
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.settings_draft_auto_refresh,
+                        "Auto-refresh camera controls (reflect device button changes)",
+                    );
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            self.settings.snapshot_dir =
+                                self.settings_draft_dir.trim().to_string();
+                            self.settings.auto_refresh_controls =
+                                self.settings_draft_auto_refresh;
+                            match self.settings.save() {
+                                Ok(()) => {
+                                    self.status = format!(
+                                        "settings saved; snapshots go to {}",
+                                        self.settings.snapshot_dir
+                                    );
+                                    self.error = None;
+                                }
+                                Err(e) => {
+                                    self.error = Some(format!("save settings: {e}"));
+                                }
+                            }
+                            self.show_settings = false;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_settings = false;
+                        }
+                    });
+                });
+            if !open {
+                self.show_settings = false;
+            }
+        }
 
         egui::Window::new("About")
             .open(&mut self.show_about)
